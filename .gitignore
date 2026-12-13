@@ -1,0 +1,24 @@
+# Built app and release zips (releases are uploaded to GitHub Releases, not committed)
+/VIQCAD.app/
+/ClaudeCAD.app/
+/dist/
+
+# Private: the browser-mode Claude bridge key for this Mac
+/bridge-config.js
+
+# The launch film: 11 GB of frames, renders and a copy of the robot sim. Kept on this Mac only.
+/film/
+
+# VEX's models are VEX's to share, not ours: never commit them or anything made from them. Each person makes their own
+# parts from VEX's free download (the app's Get VEX parts screen, or tools/build-parts.mjs).
+/vendor/
+/parts/*
+!/parts/catalog.js
+/assets/
+
+# Local tooling and scratch
+/node_modules/
+/web-publish/
+/.claude/
+.DS_Store
+*.log

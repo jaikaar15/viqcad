@@ -1,0 +1,672 @@
+// Mouse/keyboard interaction: selection, picking parts up and snapping them in, dragging, gizmo, shortcuts.
+import * as THREE from 'three';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
+import { vp, pickPart, pickGround, pickField, fieldRestZ, project, syncScene, materialsFor, defaultColorFor, applyLook, updateOutline, fitView, setOrtho, setIsolate, isolateSet, rayFrom, worldBox, markInteractive } from './viewport.js';
+import { doc, checkpoint, addPart, removeParts, emit, undo, redo, isPartLocked, isPartVisible } from './doc.js';
+import { loadDef, getDefSync, byId } from './library.js';
+import { solveSnap, fitTypes, findOverlaps, nearestConn, connectedComponent, connectionGraph, partConn, worldBoxOf } from './snap.js';
+import { HALF, PITCH, modKey, quatAngle } from './util.js';
+import { toast, setHint, openMenu, closeMenu } from './ui-core.js';
+
+export const app = {
+  mode: 'idle', // idle | place | drag | gizmo
+  settings: { magnet: true, step: PITCH, angle: 15, gizmo: 'translate', units: 'mm' },
+  clipboard: null,
+  listeners: new Set(),
+  contextMenuItems: null, // set by ui.js: (uid|null) => items
+};
+export function onApp(fn) { app.listeners.add(fn); }
+function appEmit(r) { for (const f of app.listeners) f(r); }
+
+// ---------------- selection ----------------
+export function select(uids, additive = false) {
+  if (!additive) vp.selected.clear();
+  for (const u of uids) vp.selected.add(u);
+  afterSelection();
+}
+export function toggleSelect(u) { if (vp.selected.has(u)) vp.selected.delete(u); else vp.selected.add(u); afterSelection(); }
+export function clearSelection() { if (!vp.selected.size) return; vp.selected.clear(); afterSelection(); }
+function afterSelection() {
+  for (const u of [...vp.selected]) if (!doc.parts.has(u)) vp.selected.delete(u);
+  updateOutline(); attachGizmo(); appEmit('selection');
+}
+export const selectedParts = () => [...vp.selected].map((u) => doc.parts.get(u)).filter(Boolean);
+
+// ---------------- ghost (placement) ----------------
+let place = null; // {items:[{type,color,def,rel}], q, grabConn, slide, ghost:Group, M, valid, keep, fromDrag, snapped}
+// unit ring, scaled per hole; white so each ring's own colour shows as it is (instance colours multiply the material's)
+const ringGeo = new THREE.TorusGeometry(1, 0.2, 8, 32);
+const ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthTest: false });
+let rings = null, ringShown = null; // ringShown: {list, hot} so the rings can be resized when the view zooms
+
+// The part a snap will plug into glows amber while placing or dragging.
+function setSnapTarget(uid) {
+  uid = uid || null;
+  if (vp.snapTarget === uid) return;
+  const old = vp.snapTarget; vp.snapTarget = uid;
+  for (const x of [old, uid]) if (x) { const m = vp.meshes.get(x), p = doc.parts.get(x); if (m && p) applyLook(m, p); }
+  vp.needsRender = true;
+}
+
+export async function startPlacement(items, opts = {}) {
+  cancelPlacement();
+  const defs = await Promise.all(items.map((it) => loadDef(it.type)));
+  const ghost = new THREE.Group();
+  items.forEach((it, i) => {
+    it.def = defs[i];
+    it.rel = it.rel || new THREE.Matrix4();
+    const mesh = new THREE.Mesh(it.def.geom, materialsFor(it.def, it.color ?? defaultColorFor(it.type), 'g'));
+    mesh.matrixAutoUpdate = false; mesh.matrix.copy(it.rel); mesh.castShadow = true; mesh.renderOrder = 2;
+    ghost.add(mesh);
+  });
+  ghost.matrixAutoUpdate = false; ghost.visible = false;
+  vp.ghostGroup.add(ghost);
+  const a = items[0].def;
+  place = {
+    items, q: opts.q ? opts.q.clone() : new THREE.Quaternion(), grabConn: opts.grabConn ?? nearestConn(a, opts.grabLocal || a.center),
+    slide: 0, ghost, M: new THREE.Matrix4(), valid: true, keep: false, label: opts.label || 'Add part', fromLibrary: !!opts.fromLibrary,
+  };
+  app.mode = 'place';
+  setHint(`<b>${items.length > 1 ? items.length + ' parts' : (byId.get(items[0].type)?.name || items[0].type)}</b> — click to place · <kbd>R</kbd> or <kbd>Shift</kbd>+scroll turn · <kbd>F</kbd> flip · <kbd>Tab</kbd> other hole · <kbd>Alt</kbd> no snap`, [
+    { label: '↺', title: 'Turn left (Shift+R)', run: () => turnPlacing(-1) }, { label: '↻', title: 'Turn right (R)', run: () => turnPlacing(1) },
+    { label: 'Flip', title: 'Flip over (F)', run: () => flipPlacing() }, { label: 'Cancel', run: cancelPlacement }]);
+  if (opts.event) updatePlacement(opts.event);
+  appEmit('mode');
+}
+export function cancelPlacement() {
+  if (!place) return;
+  vp.ghostGroup.remove(place.ghost); place = null; clearRings(); setSnapTarget(null); cancelAnimationFrame(moveRaf); moveRaf = 0;
+  app.mode = 'idle'; setHint(null); vp.needsRender = true; appEmit('mode');
+}
+function setGhostLook(valid) {
+  place.ghost.children.forEach((m, i) => {
+    const it = place.items[i]; const k = valid ? 'g' : 'r';
+    if (m.userData.k !== k) { m.material = materialsFor(it.def, it.color ?? defaultColorFor(it.type), k); m.userData.k = k; }
+  });
+}
+
+let lastEv = null;
+// pointer moves arrive faster than frames: do the snap search once per frame, for the latest position
+let moveRaf = 0, pendingMove = null;
+function queueMove(ev, fn) {
+  pendingMove = { ev, fn };
+  if (!moveRaf) moveRaf = requestAnimationFrame(() => { moveRaf = 0; const m = pendingMove; pendingMove = null; if (m) m.fn(m.ev); });
+}
+function updatePlacement(ev) {
+  lastEv = ev;
+  if (!place) return;
+  markInteractive();
+  const res = computePose(ev, place.items, place.q, place.grabConn, place.slide, new Set(), ev.altKey, place.turned);
+  place.M.copy(res.M); place.valid = res.valid; place.snap = res.snap;
+  setSnapTarget(res.snap && res.snap.tc ? res.snap.tc.uid : null);
+  place.ghost.matrix.copy(res.M); place.ghost.matrixWorldNeedsUpdate = true; place.ghost.visible = true;
+  setGhostLook(res.valid);
+  showRings(res.hit, place.items[0].def.conn[place.grabConn]?.t, res.snap, null);
+  vp.needsRender = true;
+}
+
+// Compute where a rigid group (items[0] is the anchor) goes for the cursor.
+// keepTurn: the user has turned the part themselves, so a snap keeps that orientation as far as the hole allows
+function computePose(ev, items, q, grabConn, slide, exclude, free, keepTurn = false) {
+  const anchor = items[0].def;
+  const others = items.slice(1).map((it) => ({ def: it.def, rel: it.rel }));
+  const hit = pickPart(ev, exclude);
+  const cursor = { x: ev.clientX, y: ev.clientY };
+  if (hit && app.settings.magnet && !free) {
+    const res = solveSnap({ anchor: { def: anchor, q0: q, grabConn }, hit, screen: project, cursor, exclude, others, slide, keepTurn });
+    if (res) return { M: res.M, valid: res.valid, snap: res, hit };
+  }
+  const R = new THREE.Matrix4().makeRotationFromQuaternion(q);
+  const grabLocal = anchor.conn[grabConn] ? anchor.conn[grabConn].pv : anchor.center;
+  // world-space box of the group in this orientation (relative to the anchor origin)
+  const gbox = new THREE.Box3();
+  for (const it of items) gbox.union(it.def.box.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(R, it.rel)));
+  if (hit) {
+    // rest on the surface under the cursor, grab point on the surface
+    const n = hit.normal.clone();
+    const g = grabLocal.clone().applyMatrix4(R);
+    // push out along the normal until the group's box clears the hit point
+    const ext = Math.max(...[0, 1, 2].map((k) => (n.getComponent(k) >= 0 ? -gbox.min.getComponent(k) + g.getComponent(k) : gbox.max.getComponent(k) - g.getComponent(k)) * Math.abs(n.getComponent(k))));
+    const pos = hit.point.clone().addScaledVector(n, Math.max(0, ext)).sub(g);
+    return { M: new THREE.Matrix4().compose(pos, q, new THREE.Vector3(1, 1, 1)), valid: !findOverlaps(anchor, new THREE.Matrix4().compose(pos, q, new THREE.Vector3(1, 1, 1)), exclude).length, hit };
+  }
+  const fh = pickField(ev);
+  const gp = fh ? fh.point : pickGround(ev, 0);
+  if (!gp) return { M: place ? place.M.clone() : new THREE.Matrix4(), valid: true };
+  const g = grabLocal.clone().applyMatrix4(R);
+  const st = free ? 0.5 : HALF;
+  const x = Math.round((gp.x) / st) * st, y = Math.round((gp.y) / st) * st;
+  const pos = new THREE.Vector3(x - g.x, y - g.y, 0);
+  // on the field the part rests on the highest surface under its footprint (not where the ray met a riser's side)
+  let restZ = 0;
+  if (fh) {
+    const x0 = pos.x + gbox.min.x + 1, x1 = pos.x + gbox.max.x - 1, y0 = pos.y + gbox.min.y + 1, y1 = pos.y + gbox.max.y - 1;
+    restZ = fieldRestZ([[x0, y0], [x1, y0], [x0, y1], [x1, y1], [(x0 + x1) / 2, (y0 + y1) / 2]]);
+  }
+  pos.z = restZ - gbox.min.z;
+  return { M: new THREE.Matrix4().compose(pos, q, new THREE.Vector3(1, 1, 1)), valid: true, ground: true };
+}
+
+// Hole markers while placing: only the few free connectors the grabbed one can plug into, near the cursor and on
+// the side facing you. Holes that already have a pin in them (and pin ends already in a hole) are left out.
+const RING_RADIUS = 32, RING_MAX = 12, RING_CAP = 64;
+let occupiedCache = null; // {key, set}
+function occupied(exclude) {
+  // cache by the model's shape (parts and where they are) and by what is moving
+  let key = doc.parts.size + ':' + [...(exclude || [])].join(',');
+  for (const p of doc.parts.values()) key += '|' + p.m[12].toFixed(2) + ',' + p.m[13].toFixed(2) + ',' + p.m[14].toFixed(2);
+  if (occupiedCache && occupiedCache.key === key) return occupiedCache.set;
+  const set = new Set();
+  for (const e of connectionGraph()) {
+    if (exclude && (exclude.has(e.male) || exclude.has(e.female))) continue;
+    set.add(e.male + '|' + e.mi); set.add(e.female + '|' + e.fi);
+  }
+  occupiedCache = { key, set };
+  return set;
+}
+const _rm = new THREE.Matrix4(), _rq = new THREE.Quaternion(), _rz = new THREE.Vector3(0, 0, 1), _rs = new THREE.Vector3(), _rc = new THREE.Color();
+function clearRings() { ringShown = null; if (rings) { rings.count = 0; rings.visible = false; vp.needsRender = true; } }
+// Rings are the size of the hole they mark, kept between a small and a modest size on screen: readable from far
+// away, never big blobs close up.
+const RING_PX_MIN = 4.5, RING_PX_MAX = 13, HOLE_R = 2.4;
+const _up = new THREE.Vector3();
+function pxPerMm(p) {
+  _up.setFromMatrixColumn(vp.camera.matrixWorld, 1).normalize();
+  const a = project(p), b = project(_up.add(p));
+  return Math.hypot(a.x - b.x, a.y - b.y) || 1;
+}
+function layoutRings() {
+  if (!rings || !ringShown) return;
+  const { list, hot } = ringShown;
+  rings.count = Math.min(RING_CAP, list.length); rings.visible = rings.count > 0;
+  for (let i = 0; i < rings.count; i++) {
+    const c = list[i];
+    const isHot = hot && c.p.distanceTo(hot.p) < 0.1;
+    const k = pxPerMm(c.p);
+    let px = (c.r || HOLE_R) * k;
+    px = Math.max(RING_PX_MIN, c.r ? px : Math.min(RING_PX_MAX, px)) * (isHot ? 1.3 : 1);
+    const r = px / k;
+    _rq.setFromUnitVectors(_rz, c.a);
+    rings.setMatrixAt(i, _rm.compose(c.p, _rq, _rs.set(r, r, r)));
+    rings.setColorAt(i, _rc.set(isHot ? 0xffb020 : 0x45c8ff));
+  }
+  rings.instanceMatrix.needsUpdate = true; if (rings.instanceColor) rings.instanceColor.needsUpdate = true;
+  vp.needsRender = true;
+}
+function showRings(hit, mt, snap, exclude) {
+  if (!hit || !mt || !app.settings.magnet) { clearRings(); return; }
+  const fits = fitTypes(mt);
+  const used = occupied(exclude);
+  const camPos = vp.camera.position;
+  const hitDist = camPos.distanceTo(hit.point);
+  const list = [];
+  for (const p of doc.parts.values()) {
+    if (exclude && exclude.has(p.uid)) continue;
+    const b = worldBoxOf(p); if (!b || b.distanceToPoint(hit.point) > RING_RADIUS || !isPartVisible(p)) continue;
+    for (const c of partConn(p)) {
+      if (!fits.includes(c.t) || used.has(p.uid + '|' + c.i)) continue;
+      const d = c.p.distanceTo(hit.point);
+      if (d > RING_RADIUS) continue;
+      if (camPos.distanceTo(c.p) > hitDist + 14) continue; // round the back of the part
+      list.push({ c, d });
+    }
+  }
+  list.sort((a, b) => a.d - b.d);
+  const shown = list.slice(0, RING_MAX).map((x) => x.c);
+  const hotC = snap && snap.tc;
+  if (hotC && !shown.some((c) => c.p.distanceTo(hotC.p) < 0.1)) shown.push(hotC);
+  if (!shown.length) { clearRings(); return; }
+  if (!rings) { rings = new THREE.InstancedMesh(ringGeo, ringMat, RING_CAP); rings.renderOrder = 10; rings.frustumCulled = false; vp.overlay.add(rings); }
+  ringShown = { list: shown, hot: hotC || null };
+  layoutRings();
+}
+
+function commitPlacement(shift) {
+  if (!place) return;
+  if (pendingMove) { const m = pendingMove; pendingMove = null; cancelAnimationFrame(moveRaf); moveRaf = 0; m.fn(m.ev); } // place where the click was
+  if (!place.valid) { toast('That spot is taken — parts can\'t pass through each other', 'warn'); return; }
+  checkpoint(place.label);
+  const added = [];
+  for (const it of place.items) {
+    const M = new THREE.Matrix4().multiplyMatrices(place.M, it.rel);
+    const p = addPart(it.type, M, { color: it.color ?? null, folder: it.folder ?? null });
+    added.push(p.uid);
+  }
+  syncScene(); emit('edit');
+  select(added);
+  occupiedCache = null;
+  if (!shift) cancelPlacement();
+  else { place.valid = false; if (lastEv) updatePlacement(lastEv); }
+}
+
+// Turning while placing or dragging. Snapped to a pin or hole, turns go round that connector's axis (the part rolls
+// on its pin) in 45° steps for the scroll wheel and 90° for R; off the model they go round the vertical axis in the
+// toolbar's angle step. If the turn can't happen there (the part would hit something), say so instead of silently
+// putting it back.
+function poseQuat(M) { const q = new THREE.Quaternion(); M.decompose(new THREE.Vector3(), q, new THREE.Vector3()); return q; }
+function turnAxisOf(st) { return st.snap && st.snap.tc ? st.snap.tc.a.clone() : new THREE.Vector3(0, 0, 1); }
+function applyTurn(st, q, redo, what) {
+  const before = poseQuat(st.M);
+  st.q = q; st.turned = true;
+  redo();
+  const after = poseQuat(st.M);
+  if (quatAngle(after, q) > 0.05 && quatAngle(after, before) < 0.05) toast(`Can't ${what} there — it would hit another part. Try another hole, or hold Alt to place freely.`, 'warn', 2600);
+}
+function stepFor(st, fine) {
+  if (st.snap && st.snap.tc) return fine ? 45 : 90;
+  return fine ? Math.max(5, app.settings.angle) : 90;
+}
+function turnState() { return place ? { st: place, redo: () => updatePlacement(lastEv) } : drag ? { st: drag, redo: () => updateDrag(lastEv) } : null; }
+function turnPlacing(dir, fine = false) {
+  const t = turnState(); if (!t) return;
+  const ax = turnAxisOf(t.st);
+  const q = new THREE.Quaternion().setFromAxisAngle(ax, THREE.MathUtils.degToRad(stepFor(t.st, fine) * dir)).multiply(lastEv ? poseQuat(t.st.M) : t.st.q).normalize();
+  if (!lastEv) { t.st.q = q; t.st.turned = true; return; }
+  applyTurn(t.st, q, t.redo, 'turn it');
+}
+function flipPlacing() {
+  const t = turnState(); if (!t) return;
+  if (!lastEv) { t.st.q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI).multiply(t.st.q).normalize(); t.st.turned = true; return; }
+  // half a turn about an axis square to the pin: the part goes on facing the other way
+  const a = turnAxisOf(t.st);
+  const side = Math.abs(a.z) < 0.9 ? new THREE.Vector3(0, 0, 1).cross(a).normalize() : new THREE.Vector3(1, 0, 0);
+  const q = new THREE.Quaternion().setFromAxisAngle(side, Math.PI).multiply(poseQuat(t.st.M)).normalize();
+  applyTurn(t.st, q, t.redo, 'flip it');
+}
+function rotatePlacing(axis, dir) {
+  if (!place) return;
+  if (!axis) return turnPlacing(dir);
+  // tip over about a world axis
+  const q = new THREE.Quaternion().setFromAxisAngle(axis, (dir * Math.PI) / 2).multiply(poseQuat(place.M)).normalize();
+  if (!lastEv) { place.q = q; place.turned = true; return; }
+  const before = poseQuat(place.M);
+  place.q = q; place.turned = true; updatePlacement(lastEv);
+  if (place.snap && quatAngle(poseQuat(place.M), before) < 0.05) toast('Snapped parts tip over only where the pin allows. Use R or Shift+scroll to turn it, F to flip it, or hold Alt to place freely.', 'info', 3200);
+}
+// Shift + scroll wheel (or a two-finger swipe with Shift) turns the part in 45° steps while placing or dragging
+// One mouse-wheel notch is one step; a trackpad swipe needs a little travel per step, and a short pause between
+// steps keeps a flick's momentum from spinning the part round.
+let wheelAcc = 0, wheelLast = 0, wheelSeen = 0;
+function onWheelTurn(ev) {
+  if (!ev.shiftKey || !(app.mode === 'place' || app.mode === 'drag')) return;
+  ev.preventDefault(); ev.stopImmediatePropagation();
+  const d = Math.abs(ev.deltaY) >= Math.abs(ev.deltaX) ? ev.deltaY : ev.deltaX;
+  const now = performance.now();
+  if (now - wheelSeen > 300) wheelAcc = 0;          // a new gesture
+  wheelSeen = now;
+  wheelAcc += ev.deltaMode === 1 ? d * 40 : ev.deltaMode === 2 ? d * 400 : d;
+  if (Math.abs(wheelAcc) >= 40 && now - wheelLast > 130) {
+    const dir = Math.sign(wheelAcc); wheelAcc = 0; wheelLast = now;
+    turnPlacing(dir, true);
+  }
+}
+
+// ---------------- dragging existing parts ----------------
+let down = null; // {ev, hit, button, moved, mode}
+let drag = null; // {items, uids:Set, startM: Map, anchorUid, grabConn, q, M0inv, free, valid, M}
+
+function beginDrag(ev) {
+  const hit = down.hit;
+  const anchorP = doc.parts.get(hit.uid);
+  const uids = new Set([...vp.selected].filter((u) => !isPartLocked(doc.parts.get(u))));
+  if (!uids.has(anchorP.uid)) return false;
+  const A = new THREE.Matrix4().fromArray(anchorP.m); const Ainv = A.clone().invert();
+  const def = getDefSync(anchorP.type);
+  const local = hit.point.clone().applyMatrix4(Ainv);
+  const items = [{ def, rel: new THREE.Matrix4(), uid: anchorP.uid }];
+  for (const u of uids) if (u !== anchorP.uid) { const p = doc.parts.get(u); items.push({ def: getDefSync(p.type), rel: Ainv.clone().multiply(new THREE.Matrix4().fromArray(p.m)), uid: u }); }
+  const q = new THREE.Quaternion(); A.decompose(new THREE.Vector3(), q, new THREE.Vector3());
+  drag = { items, uids, start: new Map([...uids].map((u) => [u, doc.parts.get(u).m.slice()])), anchor: anchorP, grabConn: nearestConn(def, local), q, slide: 0, M: A.clone(), valid: true,
+    planeOffset: hit.point.clone().sub(new THREE.Vector3().setFromMatrixPosition(A)), plane: new THREE.Plane().setFromNormalAndCoplanarPoint(vp.camera.getWorldDirection(new THREE.Vector3()).negate(), hit.point) };
+  app.mode = 'drag'; detachGizmo();
+  setHint('Drag to a hole to plug in · <kbd>Shift</kbd>+scroll or <kbd>R</kbd> turn · <kbd>F</kbd> flip · <kbd>,</kbd> <kbd>.</kbd> slide · <kbd>Alt</kbd> move freely');
+  return true;
+}
+function updateDrag(ev) {
+  lastEv = ev;
+  if (!drag) return;
+  markInteractive();
+  let res;
+  if (ev.altKey || !app.settings.magnet) {
+    const p = new THREE.Vector3();
+    if (!rayFrom(ev).ray.intersectPlane(drag.plane, p)) return;
+    const st = app.settings.step / 2;
+    const pos = p.sub(drag.planeOffset);
+    const p0 = new THREE.Vector3().fromArray(drag.start.get(drag.anchor.uid), 12);
+    pos.sub(p0); pos.set(Math.round(pos.x / st) * st, Math.round(pos.y / st) * st, Math.round(pos.z / st) * st).add(p0);
+    res = { M: new THREE.Matrix4().compose(pos, drag.q, new THREE.Vector3(1, 1, 1)), valid: true, free: true };
+  } else {
+    res = computePose(ev, drag.items, drag.q, drag.grabConn, drag.slide, drag.uids, false, drag.turned);
+  }
+  drag.M.copy(res.M); drag.valid = res.valid; drag.snap = res.snap; drag.free = !!res.free;
+  setSnapTarget(res.snap && res.snap.tc ? res.snap.tc.uid : null);
+  for (const it of drag.items) {
+    const mesh = vp.meshes.get(it.uid); if (!mesh) continue;
+    mesh.matrix.multiplyMatrices(drag.M, it.rel); mesh.matrixWorldNeedsUpdate = true;
+    applyLook(mesh, doc.parts.get(it.uid), res.valid ? null : 'r');
+  }
+  showRings(res.hit, drag.items[0].def.conn[drag.grabConn]?.t, res.snap, drag.uids);
+  vp.needsRender = true;
+}
+function endDrag() {
+  if (pendingMove && drag) { const m = pendingMove; pendingMove = null; cancelAnimationFrame(moveRaf); moveRaf = 0; m.fn(m.ev); } // land where the pointer let go
+  const d = drag; drag = null; app.mode = 'idle'; setHint(null); clearRings(); setSnapTarget(null); occupiedCache = null;
+  if (!d) return;
+  if (!d.valid) {
+    toast('Parts can\'t go inside each other — moved back', 'warn');
+    syncScene(); attachGizmo(); return;
+  }
+  checkpoint('Move');
+  for (const it of d.items) doc.parts.get(it.uid).m = new THREE.Matrix4().multiplyMatrices(d.M, it.rel).toArray();
+  syncScene(); emit('edit'); attachGizmo();
+}
+
+// ---------------- gizmo ----------------
+let tc = null, pivot = null, gizmoStart = null;
+function initGizmo() {
+  tc = new TransformControls(vp.camera, vp.renderer.domElement);
+  tc.setSpace('world'); tc.setSize(0.85);
+  pivot = new THREE.Object3D(); vp.scene.add(pivot);
+  const helper = tc.getHelper(); vp.scene.add(helper);
+  tc.addEventListener('dragging-changed', (e) => { vp.controls.enabled = !e.value; });
+  tc.addEventListener('change', () => (vp.needsRender = true));
+  tc.addEventListener('mouseDown', () => {
+    gizmoStart = { pivot: pivot.matrix.clone(), parts: new Map(selectedParts().map((p) => [p.uid, p.m.slice()])) };
+    app.mode = 'gizmo';
+  });
+  tc.addEventListener('objectChange', () => {
+    if (!gizmoStart) return;
+    pivot.updateMatrix();
+    const delta = pivot.matrix.clone().multiply(gizmoStart.pivot.clone().invert());
+    for (const [u, m0] of gizmoStart.parts) { const mesh = vp.meshes.get(u); if (!mesh) continue; mesh.matrix.multiplyMatrices(delta, new THREE.Matrix4().fromArray(m0)); mesh.matrixWorldNeedsUpdate = true; }
+    if (tc.mode === 'rotate') { const e = new THREE.Euler().setFromQuaternion(pivot.quaternion); setHint(`Turn ${(THREE.MathUtils.radToDeg(e.x + e.y + e.z)).toFixed(0)}°`); }
+    else { const d = new THREE.Vector3().setFromMatrixPosition(delta); setHint(`Move ${d.x.toFixed(1)}, ${d.y.toFixed(1)}, ${d.z.toFixed(1)} mm`); }
+  });
+  tc.addEventListener('mouseUp', () => {
+    if (!gizmoStart) return;
+    pivot.updateMatrix();
+    const delta = pivot.matrix.clone().multiply(gizmoStart.pivot.clone().invert());
+    const moved = !delta.equals(new THREE.Matrix4());
+    if (moved) {
+      // restore, checkpoint, apply (so undo captures the pre-move state)
+      for (const [u, m0] of gizmoStart.parts) doc.parts.get(u).m = m0;
+      checkpoint(tc.mode === 'rotate' ? 'Turn' : 'Move');
+      for (const [u, m0] of gizmoStart.parts) doc.parts.get(u).m = new THREE.Matrix4().multiplyMatrices(delta, new THREE.Matrix4().fromArray(m0)).toArray();
+      syncScene(); emit('edit');
+    }
+    gizmoStart = null; app.mode = 'idle'; setHint(null); attachGizmo();
+  });
+}
+export function attachGizmo() {
+  if (!tc) return;
+  const parts = selectedParts().filter((p) => !isPartLocked(p) && isPartVisible(p));
+  if (!parts.length || app.mode === 'place' || app.settings.gizmo === 'none') { tc.detach(); vp.needsRender = true; return; }
+  tc.camera = vp.camera;
+  // pivot: the first part's connector nearest its centre (keeps turns on the hole grid), else box centre
+  const p0 = parts[0]; const def = getDefSync(p0.type);
+  let c;
+  if (parts.length === 1 && def && def.conn.length) {
+    const i = nearestConn(def, def.center); c = def.conn[i].pv.clone().applyMatrix4(new THREE.Matrix4().fromArray(p0.m));
+  } else c = worldBox(new Set(parts.map((p) => p.uid))).getCenter(new THREE.Vector3());
+  pivot.position.copy(c); pivot.quaternion.identity(); pivot.scale.set(1, 1, 1); pivot.updateMatrix();
+  tc.attach(pivot); tc.setMode(app.settings.gizmo);
+  tc.translationSnap = app.settings.step / 2; tc.rotationSnap = THREE.MathUtils.degToRad(app.settings.angle);
+  vp.needsRender = true;
+}
+function detachGizmo() { if (tc) tc.detach(); }
+export function setGizmoMode(m) { app.settings.gizmo = m; attachGizmo(); appEmit('settings'); }
+
+// ---------------- transforms on the selection ----------------
+export function transformSelection(fn, label) {
+  const parts = selectedParts().filter((p) => !isPartLocked(p));
+  if (!parts.length) return;
+  checkpoint(label);
+  for (const p of parts) p.m = fn(new THREE.Matrix4().fromArray(p.m), p).toArray();
+  syncScene(); emit('edit'); attachGizmo();
+}
+function selectionPivot() {
+  const parts = selectedParts();
+  if (!parts.length) return new THREE.Vector3();
+  if (parts.length === 1) {
+    const def = getDefSync(parts[0].type);
+    if (def && def.conn.length) return def.conn[nearestConn(def, def.center)].pv.clone().applyMatrix4(new THREE.Matrix4().fromArray(parts[0].m));
+  }
+  const c = worldBox(new Set(parts.map((p) => p.uid))).getCenter(new THREE.Vector3());
+  return c.set(Math.round(c.x / HALF) * HALF, Math.round(c.y / HALF) * HALF, Math.round(c.z / HALF) * HALF);
+}
+export function rotateSelection(axis, deg) {
+  const c = selectionPivot();
+  const R = new THREE.Matrix4().makeRotationAxis(axis.clone().normalize(), THREE.MathUtils.degToRad(deg));
+  const T = new THREE.Matrix4().makeTranslation(c.x, c.y, c.z).multiply(R).multiply(new THREE.Matrix4().makeTranslation(-c.x, -c.y, -c.z));
+  transformSelection((m) => T.clone().multiply(m), 'Turn');
+}
+export function moveSelection(v) {
+  const T = new THREE.Matrix4().makeTranslation(v.x, v.y, v.z);
+  transformSelection((m) => T.clone().multiply(m), 'Move');
+}
+// slide the selection along the axis of the pin/shaft it is on
+export function slideSelection(dir) {
+  const parts = selectedParts(); if (!parts.length) return;
+  const uids = new Set(parts.map((p) => p.uid));
+  const edges = connectionGraph().filter((e) => uids.has(e.male) !== uids.has(e.female));
+  if (!edges.length) { moveSelection(vp.camera.up.clone().multiplyScalar(dir * HALF)); return; }
+  const a = edges[0].a.clone();
+  const isShaft = edges.some((e) => e.mt === 'S');
+  moveSelection(a.multiplyScalar(dir * (isShaft ? HALF / 2 : HALF) * 2 / (isShaft ? 2 : 2)));
+}
+
+export function deleteSelection() {
+  const parts = selectedParts().filter((p) => !isPartLocked(p)); if (!parts.length) return;
+  checkpoint('Delete'); removeParts(parts.map((p) => p.uid)); vp.selected.clear(); syncScene(); emit('edit'); afterSelection();
+  toast(`Deleted ${parts.length} part${parts.length > 1 ? 's' : ''}`);
+}
+
+export function copySelection() {
+  const parts = selectedParts(); if (!parts.length) return null;
+  const A = new THREE.Matrix4().fromArray(parts[0].m); const Ainv = A.clone().invert();
+  const q = new THREE.Quaternion(); A.decompose(new THREE.Vector3(), q, new THREE.Vector3());
+  app.clipboard = { q, items: parts.map((p) => ({ type: p.type, color: p.color, folder: p.folder, rel: Ainv.clone().multiply(new THREE.Matrix4().fromArray(p.m)) })) };
+  return app.clipboard;
+}
+export function pasteClipboard(ev) {
+  const c = app.clipboard; if (!c) return;
+  startPlacement(c.items.map((it) => ({ ...it, rel: it.rel.clone() })), { q: c.q, event: ev || lastEv, label: 'Paste' });
+}
+export function duplicateSelection() { if (copySelection()) pasteClipboard(lastEv); }
+
+export function selectConnected() {
+  const s = connectedComponent([...vp.selected]); select([...s]);
+}
+
+// ---------------- events ----------------
+export function initInteraction() {
+  initGizmo();
+  const dom = vp.renderer.domElement;
+  dom.addEventListener('contextmenu', (e) => e.preventDefault());
+  dom.addEventListener('pointerdown', onDown, true);
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  dom.addEventListener('dblclick', onDbl);
+  window.addEventListener('keydown', onKey);
+  window.addEventListener('wheel', onWheelTurn, { capture: true, passive: false });
+  dom.addEventListener('pointerleave', () => { if (place) { place.ghost.visible = false; clearRings(); setSnapTarget(null); vp.needsRender = true; } });
+  vp.controls.addEventListener('change', layoutRings); // zooming keeps the rings their on-screen size
+}
+
+let box = null; // box-select element
+function onDown(ev) {
+  closeMenu();
+  if (tc && tc.dragging) return;
+  if (tc && tc.axis !== null && tc.object) return; // gizmo hovered
+  const hit = pickPart(ev);
+  down = { ev, hit, button: ev.button, x: ev.clientX, y: ev.clientY, moved: false, t: performance.now() };
+  if (app.mode === 'place') {
+    vp.controls.enabled = ev.button !== 0; // left = place; right/middle still orbit/pan
+    return;
+  }
+  if (ev.button === 0 && hit && !ev.shiftKey && !isPartLocked(doc.parts.get(hit.uid))) {
+    vp.controls.enabled = false; // dragging a part, not orbiting
+    if (!vp.selected.has(hit.uid)) select([hit.uid], modKey(ev));
+  } else if (ev.button === 0 && ev.shiftKey && !hit) {
+    vp.controls.enabled = false; // box select
+  } else vp.controls.enabled = true;
+}
+
+let hoverRaf = 0;
+function onMove(ev) {
+  if (ev.target !== vp.renderer.domElement && !down && !drag) return;
+  if (app.mode === 'place') { if (ev.target === vp.renderer.domElement) queueMove(ev, updatePlacement); return; }
+  if (down && !down.moved && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 5) {
+    down.moved = true;
+    if (down.button === 0 && down.hit && !ev.shiftKey && vp.selected.has(down.hit.uid) && !vp.controls.enabled) beginDrag(down.ev);
+    else if (down.button === 0 && down.ev.shiftKey && !down.hit) { box = document.createElement('div'); box.className = 'selbox'; document.body.append(box); }
+  }
+  if (drag) { queueMove(ev, updateDrag); return; }
+  if (box) {
+    const x0 = Math.min(down.x, ev.clientX), y0 = Math.min(down.y, ev.clientY);
+    Object.assign(box.style, { left: x0 + 'px', top: y0 + 'px', width: Math.abs(ev.clientX - down.x) + 'px', height: Math.abs(ev.clientY - down.y) + 'px' });
+    return;
+  }
+  if (!down && ev.target === vp.renderer.domElement) {
+    cancelAnimationFrame(hoverRaf);
+    hoverRaf = requestAnimationFrame(() => {
+      const h = pickPart(ev); const u = h ? h.uid : null;
+      if (u !== vp.hover) {
+        const old = vp.hover; vp.hover = u;
+        for (const x of [old, u]) if (x) { const m = vp.meshes.get(x), p = doc.parts.get(x); if (m && p) applyLook(m, p); }
+        vp.needsRender = true;
+        appEmit('hover');
+      }
+    });
+  }
+}
+function onUp(ev) {
+  const d = down; down = null;
+  vp.controls.enabled = true;
+  if (!d) return;
+  if (app.mode === 'place') {
+    if (d.button === 0 && ev.target === vp.renderer.domElement) commitPlacement(ev.shiftKey);
+    else if (d.button === 2 && !d.moved) cancelPlacement();
+    return;
+  }
+  if (drag) { endDrag(); return; }
+  if (box) {
+    const r = box.getBoundingClientRect(); box.remove(); box = null;
+    const hits = [];
+    for (const [u, m] of vp.meshes) {
+      if (!m.visible) continue;
+      const c = new THREE.Box3().setFromObject(m).getCenter(new THREE.Vector3()); const s = project(c);
+      if (s.x >= r.left && s.x <= r.right && s.y >= r.top && s.y <= r.bottom && s.z < 1) hits.push(u);
+    }
+    select(hits, true); return;
+  }
+  if (d.moved) return;
+  if (d.button === 0) {
+    if (d.hit) { if (ev.shiftKey || modKey(ev)) toggleSelect(d.hit.uid); else select([d.hit.uid]); }
+    else if (!ev.shiftKey) clearSelection();
+  } else if (d.button === 2) {
+    if (d.hit && !vp.selected.has(d.hit.uid)) select([d.hit.uid]);
+    if (app.contextMenuItems) openMenu(app.contextMenuItems(d.hit ? d.hit.uid : null), ev.clientX, ev.clientY);
+  }
+}
+function onDbl(ev) {
+  if (app.mode !== 'idle') return;
+  const h = pickPart(ev); if (!h) return;
+  select([...connectedComponent([h.uid])]);
+  toast(`Selected ${vp.selected.size} connected parts`);
+}
+
+function camAxes() {
+  const f = vp.camera.getWorldDirection(new THREE.Vector3()); f.z = 0;
+  if (f.lengthSq() < 1e-6) f.set(0, 1, 0); f.normalize();
+  // snap to the nearest world axis
+  if (Math.abs(f.x) > Math.abs(f.y)) f.set(Math.sign(f.x), 0, 0); else f.set(0, Math.sign(f.y), 0);
+  const r = new THREE.Vector3().crossVectors(f, new THREE.Vector3(0, 0, 1));
+  return { f, r };
+}
+
+export const shortcuts = []; // filled by ui.js for help display
+function onKey(ev) {
+  const t = ev.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+  const k = ev.key; const mod = modKey(ev);
+  const sh = ev.shiftKey; const dir = sh ? -1 : 1;
+  const handled = () => { ev.preventDefault(); ev.stopPropagation(); };
+  // placement mode keys
+  if (app.mode === 'place' && place) {
+    if (k === 'Escape') { cancelPlacement(); return handled(); }
+    if (k === 'r' || k === 'R') { turnPlacing(dir); return handled(); }
+    if (k === 'f' || k === 'F') { flipPlacing(); return handled(); }
+    if (k === 'x' || k === 'X') { rotatePlacing(new THREE.Vector3(1, 0, 0), dir); return handled(); }
+    if (k === 'y' || k === 'Y') { rotatePlacing(new THREE.Vector3(0, 1, 0), dir); return handled(); }
+    if (k === 'z' || k === 'Z') { if (!mod) { rotatePlacing(new THREE.Vector3(0, 0, 1), dir); return handled(); } }
+    if (k === ',' || k === '<') { place.slide--; if (lastEv) updatePlacement(lastEv); return handled(); }
+    if (k === '.' || k === '>') { place.slide++; if (lastEv) updatePlacement(lastEv); return handled(); }
+    if (k === 'Tab') {
+      const def = place.items[0].def; if (def.conn.length) { place.grabConn = (place.grabConn + 1) % def.conn.length; place.slide = 0; if (lastEv) updatePlacement(lastEv); }
+      return handled();
+    }
+  }
+  if (drag) {
+    if (k === 'r' || k === 'R') { turnPlacing(dir); return handled(); }
+    if (k === 'f' || k === 'F') { flipPlacing(); return handled(); }
+    if (k === ',' || k === '.') { drag.slide += k === ',' ? -1 : 1; updateDrag(lastEv); return handled(); }
+    if (k === 'Escape') { cancelAnimationFrame(moveRaf); moveRaf = 0; pendingMove = null; drag = null; app.mode = 'idle'; setHint(null); clearRings(); syncScene(); return handled(); }
+  }
+  if (mod && (k === 'z' || k === 'Z')) { const l = sh ? redo() : undo(); if (l) { syncScene(); afterSelection(); toast((sh ? 'Redo: ' : 'Undo: ') + l); } return handled(); }
+  if (mod && (k === 'y')) { const l = redo(); if (l) { syncScene(); afterSelection(); toast('Redo: ' + l); } return handled(); }
+  if (mod && k === 'd') { duplicateSelection(); return handled(); }
+  if (mod && k === 'c') { if (copySelection()) toast(`Copied ${app.clipboard.items.length} part(s)`); return handled(); }
+  if (mod && k === 'v') { pasteClipboard(); return handled(); }
+  if (mod && k === 'a') { select([...doc.parts.values()].filter(isPartVisible).map((p) => p.uid)); return handled(); }
+  if (mod) return; // leave other shortcuts (save/open, etc.) to ui.js
+  if (k === 'Escape') { clearSelection(); return handled(); }
+  if (k === 'Delete' || k === 'Backspace') { deleteSelection(); return handled(); }
+  if (vp.selected.size) {
+    if (k === 'r' || k === 'R') { rotateSelection(new THREE.Vector3(0, 0, 1), 90 * dir); return handled(); }
+    if (k === 'x' || k === 'X') { rotateSelection(new THREE.Vector3(1, 0, 0), 90 * dir); return handled(); }
+    if (k === 'y' || k === 'Y') { rotateSelection(new THREE.Vector3(0, 1, 0), 90 * dir); return handled(); }
+    if (k === 'z' || k === 'Z') { rotateSelection(new THREE.Vector3(0, 0, 1), 90 * dir); return handled(); }
+    const st = HALF;
+    const { f, r } = camAxes();
+    if (k === 'ArrowUp') { moveSelection(sh ? new THREE.Vector3(0, 0, st) : f.multiplyScalar(st)); return handled(); }
+    if (k === 'ArrowDown') { moveSelection(sh ? new THREE.Vector3(0, 0, -st) : f.multiplyScalar(-st)); return handled(); }
+    if (k === 'ArrowRight') { moveSelection(r.multiplyScalar(st)); return handled(); }
+    if (k === 'ArrowLeft') { moveSelection(r.multiplyScalar(-st)); return handled(); }
+    if (k === 'PageUp') { moveSelection(new THREE.Vector3(0, 0, st)); return handled(); }
+    if (k === 'PageDown') { moveSelection(new THREE.Vector3(0, 0, -st)); return handled(); }
+    if (k === ',' || k === '<') { slideSelection(-1); return handled(); }
+    if (k === '.' || k === '>') { slideSelection(1); return handled(); }
+  }
+  if (k === 'w' || k === 'W') { setGizmoMode('translate'); return handled(); }
+  if (k === 'e' || k === 'E') { setGizmoMode('rotate'); return handled(); }
+  if (k === 'm' || k === 'M') { app.settings.magnet = !app.settings.magnet; toast('Snapping ' + (app.settings.magnet ? 'on' : 'off')); appEmit('settings'); return handled(); }
+  if (k === 'f' || k === 'F') { fitView(vp.selected.size ? vp.selected : null); return handled(); }
+  if (k === '5') { setOrtho(!vp.camera.isOrthographicCamera); toast(vp.camera.isOrthographicCamera ? 'Flat view' : 'Perspective view'); return handled(); }
+  if (k === 'h' && !sh) { hideSelection(); return handled(); }
+  if (k === 'H' || (k === 'h' && sh)) { showAll(); return handled(); }
+  if (k === 'i' || k === 'I') { isolateSelection(); return handled(); }
+  if (k === 'l' || k === 'L') { lockSelection(); return handled(); }
+}
+
+export function hideSelection() {
+  const parts = selectedParts(); if (!parts.length) return;
+  checkpoint('Hide'); for (const p of parts) p.hidden = true; vp.selected.clear(); syncScene(); emit('edit'); afterSelection();
+  toast(`Hid ${parts.length} part(s) — Shift+H shows all`);
+}
+export function showAll() {
+  checkpoint('Show all'); for (const p of doc.parts.values()) p.hidden = false; for (const f of doc.folders.values()) f.hidden = false;
+  setIsolate(null); syncScene(); emit('edit');
+}
+export function isolateSelection() {
+  if (isolateSet || !vp.selected.size) { setIsolate(null); toast('Showing everything'); return; }
+  setIsolate(new Set(vp.selected)); toast('Isolated selection — press I again to exit');
+}
+export function lockSelection() {
+  const parts = selectedParts(); if (!parts.length) return;
+  const to = !parts.every((p) => p.locked);
+  checkpoint(to ? 'Lock' : 'Unlock'); for (const p of parts) p.locked = to; emit('edit'); attachGizmo();
+  toast(to ? 'Locked — locked parts can\'t be moved' : 'Unlocked');
+}
+export function isPlacing() { return !!place; }
+export function placementState() { return place ? { M: place.M ? place.M.toArray() : null, valid: place.valid, snapped: place.snapped, n: place.items.length } : null; }
