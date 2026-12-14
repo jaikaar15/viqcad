@@ -4,10 +4,12 @@ import { el } from './util.js';
 export function toast(msg, kind = 'info', ms = 2600) {
   let host = document.querySelector('.toasts');
   if (!host) { host = el('div', { class: 'toasts' }); document.body.append(host); }
-  const t = el('div', { class: 'toast ' + kind }, msg);
-  host.append(t);
-  requestAnimationFrame(() => t.classList.add('in'));
-  setTimeout(() => { t.classList.remove('in'); setTimeout(() => t.remove(), 300); }, ms);
+  // the same message again while it's still showing (a key held down, say) keeps that one up instead of stacking
+  const same = [...host.children].find((x) => !x._gone && x.textContent === msg && x.classList.contains(kind));
+  const t = same || el('div', { class: 'toast ' + kind }, msg);
+  if (!same) { host.append(t); requestAnimationFrame(() => t.classList.add('in')); }
+  clearTimeout(t._hide);
+  t._hide = setTimeout(() => { t._gone = true; t.classList.remove('in'); setTimeout(() => t.remove(), 300); }, ms);
 }
 
 let hintEl = null;

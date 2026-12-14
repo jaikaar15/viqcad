@@ -187,7 +187,10 @@ export const numberWord = (n) => WORDS[n] || String(n);
 export const partName = (type) => byId.get(type)?.name || type;
 export function plural(name, n) {
   if (n === 1) return name;
-  if (/(s|x|ch|sh)$/i.test(name)) return name + 'es';
+  // "Corner Connector (Weak)" → "Corner Connectors (Weak)"
+  const m = /^(.*\S)(\s+\([^()]*\))$/.exec(name); if (m) return plural(m[1], n) + m[2];
+  if (/(ss|x|ch|sh)$/i.test(name)) return name + 'es';
+  if (/s$/i.test(name)) return name; // already plural ("Tee Fittings")
   if (/[^aeiou]y$/i.test(name)) return name.slice(0, -1) + 'ies';
   return name + 's';
 }

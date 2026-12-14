@@ -17,7 +17,7 @@ export function initUI() {
   buildRightPanel();
   buildStatus();
   app.contextMenuItems = contextItems;
-  onChange(() => { refreshTree(); refreshDetails(); refreshList(); refreshStatus(); refreshUndo(); });
+  onChange(() => { refreshTree(); refreshDetails(); refreshList(); refreshStatus(); refreshUndo(); if (nameInp && document.activeElement !== nameInp) nameInp.value = doc.name; });
   onApp((r) => { if (r === 'selection') { refreshTree(); refreshDetails(); refreshStatus(); if (vp.selected.size) showTab('details', true); } if (r === 'settings' || r === 'mode') refreshToolbar(); if (r === 'hover') refreshStatus(); });
   window.addEventListener('keydown', globalKeys);
   refreshTree(); refreshDetails(); refreshList(); refreshStatus(); refreshToolbar(); refreshUndo();
@@ -162,7 +162,7 @@ function globalKeys(ev) {
 function showShortcuts() {
   const rows = [
     ['Pick up a part', 'Click it in the parts panel (or drag it in)'], ['Place / place another', 'Click / Shift+click'], ['Turn the part in your hand', 'R or Shift+scroll (round its pin) · Shift+R reverses'], ['Flip it over / tip it over', 'F / X, Y, Z'],
-    ['Slide along a pin or shaft', ', and .'], ['Use a different hole to grab', 'Tab'], ['Place without snapping', 'Hold Alt'], ['Snapping on/off', 'M'],
+    ['Slide along a pin or shaft', ', and .'], ['Use a different hole to grab', 'Tab'], ['Move or place freely, even inside other parts', 'Hold ⌥ Option'], ['Snapping on/off', 'M'],
     ['Move arrows / turn rings', 'W / E'], ['Nudge half a pitch', 'Arrow keys · Shift+↑↓ or PgUp/PgDn = up/down'], ['Quarter turn selection', 'R, X, Y, Z'],
     ['Select connected parts', 'Double-click'], ['Box select', 'Shift+drag on empty space'], ['Duplicate / copy / paste', kb('D') + ' / ' + kb('C') + ' / ' + kb('V')],
     ['Undo / redo', kb('Z') + ' / ' + kb('⇧Z')], ['Hide / isolate / show all', 'H / I / Shift+H'], ['Lock parts', 'L'], ['New module from selection', kb('G')],
@@ -414,11 +414,11 @@ function refreshDetails() {
     const unit = app.settings.units;
     const k = unit === 'pitch' ? PITCH : unit === 'in' ? 25.4 : 1;
     const num = (v, on) => el('input', { class: 'inp num', type: 'number', step: unit === 'mm' ? '0.5' : unit === 'pitch' ? '0.25' : '0.05', value: +(v / k).toFixed(3), onchange: (ev) => on(+ev.target.value * k) });
-    const setPos = (i, v) => { const P = pos.clone(); P.setComponent(i, v); transformSelection(() => new THREE.Matrix4().compose(P, q, new THREE.Vector3(1, 1, 1)), 'Move'); };
+    const setPos = (i, v) => { const P = pos.clone(); P.setComponent(i, v); transformSelection(() => new THREE.Matrix4().compose(P, q, new THREE.Vector3(1, 1, 1)), 'Move', { collide: false }); };
     const rows = el('div', { class: 'xyz' }, ['X', 'Y', 'Z'].map((a, i) => el('label', {}, el('span', { class: 'ax ax' + a }, a), num(pos.getComponent(i), (v) => setPos(i, v)))));
     const unitSel = el('select', { class: 'sel small', onchange: (ev) => { app.settings.units = ev.target.value; refreshDetails(); } }, [['mm', 'mm'], ['pitch', 'pitch'], ['in', 'inches']].map(([v, l]) => el('option', { value: v, selected: v === unit }, l)));
     host.append(section(el('span', {}, 'Position ', unitSel), rows));
-    const setRot = (i, deg) => { const E = e.clone(); E[['x', 'y', 'z'][i]] = THREE.MathUtils.degToRad(deg); transformSelection(() => new THREE.Matrix4().compose(pos, new THREE.Quaternion().setFromEuler(E), new THREE.Vector3(1, 1, 1)), 'Turn'); };
+    const setRot = (i, deg) => { const E = e.clone(); E[['x', 'y', 'z'][i]] = THREE.MathUtils.degToRad(deg); transformSelection(() => new THREE.Matrix4().compose(pos, new THREE.Quaternion().setFromEuler(E), new THREE.Vector3(1, 1, 1)), 'Turn', { collide: false }); };
     const rrows = el('div', { class: 'xyz' }, ['X', 'Y', 'Z'].map((a, i) => el('label', {}, el('span', { class: 'ax ax' + a }, a), el('input', { class: 'inp num', type: 'number', step: '15', value: +THREE.MathUtils.radToDeg(e[['x', 'y', 'z'][i]]).toFixed(2), onchange: (ev) => setRot(i, +ev.target.value) }), el('span', { class: 'muted small' }, '°'))));
     host.append(section('Rotation', rrows));
   }

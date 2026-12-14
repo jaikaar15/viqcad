@@ -39,7 +39,7 @@ Get the newest **VIQCAD-x.y.z.zip** from this project's GitHub **Releases** page
 | Turn the part in your hand | R (around the hole it's plugged into), X / Y / Z |
 | Slide a pin or shaft through the hole | , and . |
 | Use a different hole of the part you're holding | Tab |
-| Place freely, without snapping | Hold Alt (or turn the magnet off with M) |
+| Move or place freely, even inside other parts | Hold ⌥ Option (turning the magnet off with M only stops snapping) |
 | Move a part that's already placed | Drag it. It snaps again where you let go |
 | Move or turn exactly | W shows move arrows, E shows turn rings; step sizes are in the top bar |
 | Nudge | Arrow keys, Page Up/Down (half a pitch) |
@@ -51,7 +51,9 @@ Get the newest **VIQCAD-x.y.z.zip** from this project's GitHub **Releases** page
 | Fit to screen, flat view | F, 5 |
 | All shortcuts | ? |
 
-Parts can't pass through each other: if a spot is taken, the part turns red and won't go there.
+Parts can't pass through each other: a part you move stops against whatever is in the way, even on a quick drag, and a spot that's taken shows red. Keep moving the pointer and it slides along what stopped it, so you can steer it around; a note names the part in the way. Hold ⌥ Option to move or place a part freely, even inside another.
+
+Gears, sprockets, pulleys, wheels, hubs, collars, spacers and washers go onto a shaft through their centre hole: near a shaft, that's where they snap.
 
 **Folders (modules):** select parts and press ⌘G, or use **+ Module** in the Model panel. Drag parts and folders around the tree; hide or lock whole folders.
 
@@ -68,7 +70,7 @@ Parts can't pass through each other: if a spot is taken, the part turns red and 
   - Mass, size and centre of mass, including the 11 × 20 × 15 in fit.
   - Air check.
 - **Pictures** (P): any angle, up to 4K or transparent background, realistic, blueprint, cut in half, or four views on one sheet.
-- **Build instructions:** a step-by-step viewer with the parts needed for each step, read aloud, and print to PDF. Also a printable parts list.
+- **Build instructions:** a step-by-step viewer with the parts needed for each step, read aloud, and print to PDF. Steps follow what holds each part on, so nothing is built in mid-air; folders that hold together are built as modules first, and each chain or tank tread is a single step once its sprockets are on. Also a printable parts list.
 - **Versions:** saved snapshots you can restore and compare, and a text share code you can paste.
 - **Notes** (C): pinned to parts, with resolve and reopen.
 - **Modules:** a library of saved sub-assemblies, with three starter ones.

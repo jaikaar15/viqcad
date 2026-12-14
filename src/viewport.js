@@ -325,9 +325,13 @@ function fastAO(gtao) {
 }
 
 // ---------------- sync doc -> meshes ----------------
-let syncGen = 0;
+// Part types still loading for the scene: each is loaded once, and the scene syncs once when loads finish. (It used to
+// re-sync per missing part, and each sync asked again for every part still missing, which snowballed and froze the page
+// when a robot arrived before its parts had loaded.)
+const sceneLoads = new Set();
+let resyncQueued = false;
+function resyncSoon() { if (resyncQueued) return; resyncQueued = true; Promise.resolve().then(() => { resyncQueued = false; syncScene(); }); }
 export function syncScene() {
-  const gen = ++syncGen;
   const seen = new Set();
   for (const p of doc.parts.values()) {
     seen.add(p.uid);
@@ -335,7 +339,10 @@ export function syncScene() {
     const def = getDefSync(p.type);
     if (!mesh && def) mesh = createMesh(p, def);
     if (!mesh) {
-      loadDef(p.type).then(() => { if (gen === syncGen || doc.parts.has(p.uid)) syncScene(); }).catch((e) => console.warn(e));
+      if (!sceneLoads.has(p.type)) {
+        sceneLoads.add(p.type);
+        loadDef(p.type).then(() => { sceneLoads.delete(p.type); resyncSoon(); }, (e) => { sceneLoads.delete(p.type); console.warn(e); });
+      }
       continue;
     }
     if (mesh.userData.type !== p.type) { disposeMesh(p.uid); if (def) mesh = createMesh(p, def); else continue; }

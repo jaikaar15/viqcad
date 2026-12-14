@@ -8,10 +8,11 @@ import { connectionGraph, partConn, findOverlaps, worldConn, solveSnap, nearestC
 import { project } from './viewport.js';
 import { preload } from './files.js';
 import { renderThumb } from './thumbs.js';
+import { features } from './features.js';
 
 export function installAPI() {
   window.cad = {
-    THREE, doc, vp, catalog, byId, loadDef, getDefSync, searchParts, serialize, syncScene,
+    THREE, doc, vp, features, catalog, byId, loadDef, getDefSync, searchParts, serialize, syncScene,
     load(data) { load(data); syncScene(); emit('load'); }, fitView, select, selectedParts, connectionGraph, partConn, findOverlaps, worldConn, preload, placementState, startPlacement, cancelPlacement,
     async add(type, matrix, opts = {}) { await loadDef(type); checkpoint('Add'); const p = addPart(type, matrix || new THREE.Matrix4(), opts); syncScene(); emit('edit'); return p.uid; },
     remove(uids) { checkpoint('Delete'); removeParts(uids); syncScene(); emit('edit'); },

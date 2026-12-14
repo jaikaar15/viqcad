@@ -92,6 +92,30 @@ export function findOverlaps(def, M, exclude, limit = 4, firstOnly = true) {
   return out;
 }
 
+// ---------------- parts that ride on a shaft ----------------
+// Gears, sprockets, pulleys, collars, spacers, bushings, washers, hubs and wheels go on a shaft through their centre
+// hole. That hole is the part's bore: snapping prefers putting it on a shaft, and never offers a gear's outer holes
+// for a shaft while the bore can take it.
+const RIDES_SHAFT = /gear|sprocket|pulley|collar|spacer|bushing|washer|hub|wheel/i;
+const NOT_ON_SHAFT = /rack|landing gear|internal ring|ball pin/i;
+const SHAFT_CATS = new Set(['Gears', 'Chain & Belts', 'Shafts', 'Wheels']);
+export function shaftBore(def) {
+  if (def._bore !== undefined) return def._bore;
+  let bore = null;
+  if (SHAFT_CATS.has(def.cat) && RIDES_SHAFT.test(def.name || '') && !NOT_ON_SHAFT.test(def.name || '')) {
+    // the square hole nearest the middle (gears, hubs, collars), else the round one (spacers, washers, idlers)
+    for (const t of ['A', 'H']) {
+      let bd = Infinity;
+      for (const c of def.conn) if (c.t === t) { const d = c.pv.distanceTo(def.center); if (d < bd) { bd = d; bore = c; } }
+      if (bore) break;
+    }
+  }
+  def._bore = bore;
+  return bore;
+}
+const SHAFT_PULL = 30;   // how much closer (in screen px) a shaft counts for a part that rides on one
+const OFF_BORE = 80;     // a shaft through any other hole of such a part: only if nothing better exists
+
 // ---------------- rotation candidates ----------------
 function rotationCandidates(Rt, aLocal, D) {
   // all grid-aligned rotations R (relative to the target part's frame, plus 45° rolls about D) with R*aLocal = D
@@ -122,11 +146,12 @@ function rotationCandidates(Rt, aLocal, D) {
  *  hit: {uid, point, normal} from picking (the part under the cursor), screen: fn(Vector3)->{x,y}, cursor {x,y}
  *  exclude: Set of uids not to snap to / collide with
  *  others: [{def, rel: Matrix4}] extra parts moving with the anchor (rel = inverse(anchorM) * partM)
+ *  noCollide: Set of uids it may still overlap (parts it was already inside when the move began)
  *  keepTurn: the user turned the part themselves. Each hole then only offers the orientation nearest theirs (the
  *  same one wherever the hole's axis allows it), and if that one is blocked the ghost shows red there instead of
  *  quietly turning the part some other way.
  */
-export function solveSnap({ anchor, hit, screen, cursor, exclude, others = [], slide = 0, preferRot = null, keepTurn = false }) {
+export function solveSnap({ anchor, hit, screen, cursor, exclude, others = [], slide = 0, preferRot = null, keepTurn = false, noCollide = null }) {
   const def = anchor.def;
   if (!hit || !def.conn.length) return null;
   let mc = def.conn[anchor.grabConn] || null;
@@ -148,6 +173,8 @@ export function solveSnap({ anchor, hit, screen, cursor, exclude, others = [], s
     for (const c of def.conn) if (c.t === t) { const d = c.pv.distanceTo(mc.pv); if (d < bd) { bd = d; best = c; } }
     if (best) anchors.push({ mc: best, pen: 10 });
   }
+  const bore = shaftBore(def);
+  if (bore) { const a = anchors.find((x) => x.mc === bore); if (a) a.pen = 0; else anchors.push({ mc: bore, pen: 0 }); }
   const near = hit.point;
   const nearParts = [];
   for (const p of doc.parts.values()) {
@@ -185,6 +212,7 @@ export function solveSnap({ anchor, hit, screen, cursor, exclude, others = [], s
             const side = centre.clone().sub(hit.point).dot(hit.normal);
             const turn = quatAngle(R, q0);
             let score = sd + turn * 22 + (tc.onHit ? 0 : 6) + tc.d * 0.4 + pen;
+            if (bore && tc.t === 'S') score += m === bore ? -SHAFT_PULL : OFF_BORE;
             if (side < -0.5) score += 45; // body pushed into the surface the user is pointing at
             cands.push({ M, score, tc, mc: m, R, turn });
           }
@@ -204,10 +232,11 @@ export function solveSnap({ anchor, hit, screen, cursor, exclude, others = [], s
   cands.sort((a, b) => a.score - b.score);
   // first collision-free candidate among the best few
   let best = null; let tested = 0;
+  const hitSet = noCollide && noCollide.size ? new Set([...exclude, ...noCollide]) : exclude;
   for (const c of cands) {
     if (tested > 32) break;
     tested++;
-    if (!collidesGroup(def, c.M, others, exclude)) { best = c; break; }
+    if (!collidesGroup(def, c.M, others, hitSet)) { best = c; break; }
   }
   if (!best) return { ...cands[0], valid: false };
   return { ...best, valid: true };

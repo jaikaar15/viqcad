@@ -4,7 +4,7 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { vp, pickPart, pickGround, pickField, fieldRestZ, project, syncScene, materialsFor, defaultColorFor, applyLook, updateOutline, fitView, setOrtho, setIsolate, isolateSet, rayFrom, worldBox, markInteractive } from './viewport.js';
 import { doc, checkpoint, addPart, removeParts, emit, undo, redo, isPartLocked, isPartVisible } from './doc.js';
 import { loadDef, getDefSync, byId } from './library.js';
-import { solveSnap, fitTypes, findOverlaps, nearestConn, connectedComponent, connectionGraph, partConn, worldBoxOf } from './snap.js';
+import { solveSnap, fitTypes, findOverlaps, collidesGroup, nearestConn, connectedComponent, connectionGraph, partConn, worldBoxOf } from './snap.js';
 import { HALF, PITCH, modKey, quatAngle } from './util.js';
 import { toast, setHint, openMenu, closeMenu } from './ui-core.js';
 
@@ -67,7 +67,7 @@ export async function startPlacement(items, opts = {}) {
     slide: 0, ghost, M: new THREE.Matrix4(), valid: true, keep: false, label: opts.label || 'Add part', fromLibrary: !!opts.fromLibrary,
   };
   app.mode = 'place';
-  setHint(`<b>${items.length > 1 ? items.length + ' parts' : (byId.get(items[0].type)?.name || items[0].type)}</b> — click to place · <kbd>R</kbd> or <kbd>Shift</kbd>+scroll turn · <kbd>F</kbd> flip · <kbd>Tab</kbd> other hole · <kbd>Alt</kbd> no snap`, [
+  setHint(`<b>${items.length > 1 ? items.length + ' parts' : (byId.get(items[0].type)?.name || items[0].type)}</b> — click to place · <kbd>R</kbd> or <kbd>Shift</kbd>+scroll turn · <kbd>F</kbd> flip · <kbd>Tab</kbd> other hole · hold <kbd>⌥ Option</kbd> to place freely, even inside other parts`, [
     { label: '↺', title: 'Turn left (Shift+R)', run: () => turnPlacing(-1) }, { label: '↻', title: 'Turn right (R)', run: () => turnPlacing(1) },
     { label: 'Flip', title: 'Flip over (F)', run: () => flipPlacing() }, { label: 'Cancel', run: cancelPlacement }]);
   if (opts.event) updatePlacement(opts.event);
@@ -96,7 +96,8 @@ function updatePlacement(ev) {
   lastEv = ev;
   if (!place) return;
   markInteractive();
-  const res = computePose(ev, place.items, place.q, place.grabConn, place.slide, new Set(), ev.altKey, place.turned);
+  const none = new Set();
+  const res = holdAtContact(place, computePose(ev, place.items, place.q, place.grabConn, place.slide, none, ev.altKey, place.turned, ev.altKey), place.items, none, ev.altKey);
   place.M.copy(res.M); place.valid = res.valid; place.snap = res.snap;
   setSnapTarget(res.snap && res.snap.tc ? res.snap.tc.uid : null);
   place.ghost.matrix.copy(res.M); place.ghost.matrixWorldNeedsUpdate = true; place.ghost.visible = true;
@@ -107,13 +108,16 @@ function updatePlacement(ev) {
 
 // Compute where a rigid group (items[0] is the anchor) goes for the cursor.
 // keepTurn: the user has turned the part themselves, so a snap keeps that orientation as far as the hole allows
-function computePose(ev, items, q, grabConn, slide, exclude, free, keepTurn = false) {
+// overlapOk: Option is held, so the parts may go inside other parts. noCollide: parts it may overlap anyway (it was
+// already inside them when the move began).
+function computePose(ev, items, q, grabConn, slide, exclude, free, keepTurn = false, overlapOk = false, noCollide = null) {
   const anchor = items[0].def;
   const others = items.slice(1).map((it) => ({ def: it.def, rel: it.rel }));
   const hit = pickPart(ev, exclude);
   const cursor = { x: ev.clientX, y: ev.clientY };
+  const fits = (M) => overlapOk || !groupHits(items, M, hitSet(exclude, noCollide));
   if (hit && app.settings.magnet && !free) {
-    const res = solveSnap({ anchor: { def: anchor, q0: q, grabConn }, hit, screen: project, cursor, exclude, others, slide, keepTurn });
+    const res = solveSnap({ anchor: { def: anchor, q0: q, grabConn }, hit, screen: project, cursor, exclude, others, slide, keepTurn, noCollide });
     if (res) return { M: res.M, valid: res.valid, snap: res, hit };
   }
   const R = new THREE.Matrix4().makeRotationFromQuaternion(q);
@@ -128,7 +132,8 @@ function computePose(ev, items, q, grabConn, slide, exclude, free, keepTurn = fa
     // push out along the normal until the group's box clears the hit point
     const ext = Math.max(...[0, 1, 2].map((k) => (n.getComponent(k) >= 0 ? -gbox.min.getComponent(k) + g.getComponent(k) : gbox.max.getComponent(k) - g.getComponent(k)) * Math.abs(n.getComponent(k))));
     const pos = hit.point.clone().addScaledVector(n, Math.max(0, ext)).sub(g);
-    return { M: new THREE.Matrix4().compose(pos, q, new THREE.Vector3(1, 1, 1)), valid: !findOverlaps(anchor, new THREE.Matrix4().compose(pos, q, new THREE.Vector3(1, 1, 1)), exclude).length, hit };
+    const M = new THREE.Matrix4().compose(pos, q, new THREE.Vector3(1, 1, 1));
+    return { M, valid: fits(M), hit };
   }
   const fh = pickField(ev);
   const gp = fh ? fh.point : pickGround(ev, 0);
@@ -144,8 +149,89 @@ function computePose(ev, items, q, grabConn, slide, exclude, free, keepTurn = fa
     restZ = fieldRestZ([[x0, y0], [x1, y0], [x0, y1], [x1, y1], [(x0 + x1) / 2, (y0 + y1) / 2]]);
   }
   pos.z = restZ - gbox.min.z;
-  return { M: new THREE.Matrix4().compose(pos, q, new THREE.Vector3(1, 1, 1)), valid: true, ground: true };
+  const M = new THREE.Matrix4().compose(pos, q, new THREE.Vector3(1, 1, 1));
+  return { M, valid: fits(M), ground: true, step: st };
 }
+
+// ---------------- collisions ----------------
+// Moving parts stop against other parts instead of going into them. Holding Option lets them pass through.
+const hitSet = (exclude, noCollide) => (noCollide && noCollide.size ? new Set([...exclude, ...noCollide]) : exclude);
+function groupHits(items, M, exclude) {
+  return collidesGroup(items[0].def, M, items.slice(1).map((it) => ({ def: it.def, rel: it.rel })), exclude);
+}
+const _hp = new THREE.Vector3(), _hq = new THREE.Quaternion(), _hs = new THREE.Vector3();
+// the first part (outside `exclude`) that the group would go into at pose M, or null
+function blockerOf(items, M, exclude) {
+  for (const it of items) {
+    const W = it.rel ? new THREE.Matrix4().multiplyMatrices(M, it.rel) : M;
+    const h = findOverlaps(it.def, W, exclude, 1);
+    if (h.length) return h[0];
+  }
+  return null;
+}
+const partName = (uid) => { const p = doc.parts.get(uid); return (p && byId.get(p.type)?.name) || 'another part'; };
+// Once per move: say what stopped it, and how to go through
+function tellBlocked(st, uid) {
+  if (st.toldBlock || !uid) return;
+  st.toldBlock = true;
+  toast(`Stopped against the ${partName(uid)}. Hold ⌥ Option to move through other parts.`, 'info', 3200);
+}
+// A pose that would go into another part is not taken: the parts stay at the last pose that fitted. Sliding freely
+// (not plugged into a hole) the path there is checked too, so a quick move can't jump through a part: they go as far
+// toward the pointer as they can, then slide along what's in the way, one axis at a time, so they can be steered
+// around it. With nowhere that fitted yet, the pose shows red where it is. overlapOk: Option is held.
+function holdAtContact(st, res, items, exclude, overlapOk = false) {
+  const last = st.lastOk;
+  const keep = () => { st.lastOk = { M: res.M.clone(), free: !res.snap }; return res; };
+  if (overlapOk || !last) return res.valid ? keep() : res;
+  const q1 = new THREE.Quaternion(), p1 = new THREE.Vector3(); res.M.decompose(p1, q1, _hs);
+  last.M.decompose(_hp, _hq, _hs);
+  const sliding = !res.snap && last.free && quatAngle(_hq, q1) < 0.01;
+  if (res.valid && !sliding) return keep();
+  const ex = hitSet(exclude, st.noCollide);
+  if (groupHits(items, last.M, ex)) { if (res.valid) return keep(); st.lastOk = null; return res; }
+  let M = last.M.clone();
+  if (sliding) {
+    const p0 = _hp.clone(); const step = res.step || 0.5;
+    const free = (p) => { const Mk = new THREE.Matrix4().compose(p, q1, new THREE.Vector3(1, 1, 1)); return groupHits(items, Mk, ex) ? null : Mk; };
+    // from `from` toward `to` in small steps (on the move grid), stopping at the first contact
+    const advance = (from, to) => {
+      const n = Math.min(24, Math.ceil(from.distanceTo(to) / step)); let at = from;
+      for (let k = 1; k <= n; k++) {
+        const p = from.clone().lerp(to, k / n);
+        if (res.step) for (const c of ['x', 'y', 'z']) p[c] = p0[c] + Math.round((p[c] - p0[c]) / res.step) * res.step;
+        const Mk = free(p); if (!Mk) break;
+        at = p; M = Mk;
+      }
+      return at;
+    };
+    let cur = advance(p0, p1);
+    if (res.valid && cur.distanceTo(p1) < 1e-6) return keep();   // the way there is clear
+    // then slide: what's left of the move, one axis at a time, the longest first; a second pass goes on once it's past
+    for (let pass = 0; pass < 2; pass++) {
+      const before = cur.clone();
+      const left = ['x', 'y', 'z'].map((c) => [c, p1[c] - cur[c]]).filter(([, d]) => Math.abs(d) >= step / 2).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+      for (const [c] of left) { const to = cur.clone(); to[c] = p1[c]; cur = advance(cur, to); }
+      if (cur.distanceTo(before) < 1e-6) break;
+    }
+  }
+  st.lastOk = { M: M.clone(), free: last.free };
+  // name what's in the way: at the pointer's pose, or (when that pose is clear, past it) a little beyond where it stopped
+  let blocker = res.valid ? null : blockerOf(items, res.M, ex);
+  if (!blocker) {
+    const pa = new THREE.Vector3().setFromMatrixPosition(M), dir = p1.clone().sub(pa);
+    if (dir.lengthSq() > 1e-9) blocker = blockerOf(items, new THREE.Matrix4().compose(pa.addScaledVector(dir.normalize(), (res.step || 0.5) * 1.5), q1, new THREE.Vector3(1, 1, 1)), ex);
+  }
+  tellBlocked(st, blocker);
+  return { ...res, M, valid: true, snap: null, blocked: true };
+}
+// Option held or let go without moving the pointer: show the change at once
+function optionChanged(down) {
+  if (!lastEv || !(place || drag)) return;
+  const e = { clientX: lastEv.clientX, clientY: lastEv.clientY, altKey: down, shiftKey: lastEv.shiftKey, metaKey: lastEv.metaKey, ctrlKey: lastEv.ctrlKey, button: lastEv.button, buttons: lastEv.buttons };
+  if (place) updatePlacement(e); else updateDrag(e);
+}
+let optionDown = false;
 
 // Hole markers while placing: only the few free connectors the grabbed one can plug into, near the cursor and on
 // the side facing you. Holes that already have a pin in them (and pin ends already in a hole) are left out.
@@ -236,7 +322,7 @@ function commitPlacement(shift) {
   select(added);
   occupiedCache = null;
   if (!shift) cancelPlacement();
-  else { place.valid = false; if (lastEv) updatePlacement(lastEv); }
+  else { place.valid = false; place.lastOk = null; if (lastEv) updatePlacement(lastEv); }
 }
 
 // Turning while placing or dragging. Snapped to a pin or hole, turns go round that connector's axis (the part rolls
@@ -250,7 +336,7 @@ function applyTurn(st, q, redo, what) {
   st.q = q; st.turned = true;
   redo();
   const after = poseQuat(st.M);
-  if (quatAngle(after, q) > 0.05 && quatAngle(after, before) < 0.05) toast(`Can't ${what} there — it would hit another part. Try another hole, or hold Alt to place freely.`, 'warn', 2600);
+  if (quatAngle(after, q) > 0.05 && quatAngle(after, before) < 0.05) toast(`Can't ${what} there — it would hit another part. Try another hole, or hold Option to place it freely.`, 'warn', 2600);
 }
 function stepFor(st, fine) {
   if (st.snap && st.snap.tc) return fine ? 45 : 90;
@@ -281,7 +367,7 @@ function rotatePlacing(axis, dir) {
   if (!lastEv) { place.q = q; place.turned = true; return; }
   const before = poseQuat(place.M);
   place.q = q; place.turned = true; updatePlacement(lastEv);
-  if (place.snap && quatAngle(poseQuat(place.M), before) < 0.05) toast('Snapped parts tip over only where the pin allows. Use R or Shift+scroll to turn it, F to flip it, or hold Alt to place freely.', 'info', 3200);
+  if (place.snap && quatAngle(poseQuat(place.M), before) < 0.05) toast('Snapped parts tip over only where the pin allows. Use R or Shift+scroll to turn it, F to flip it, or hold Option to place it freely.', 'info', 3200);
 }
 // Shift + scroll wheel (or a two-finger swipe with Shift) turns the part in 45° steps while placing or dragging
 // One mouse-wheel notch is one step; a trackpad swipe needs a little travel per step, and a short pause between
@@ -318,8 +404,12 @@ function beginDrag(ev) {
   const q = new THREE.Quaternion(); A.decompose(new THREE.Vector3(), q, new THREE.Vector3());
   drag = { items, uids, start: new Map([...uids].map((u) => [u, doc.parts.get(u).m.slice()])), anchor: anchorP, grabConn: nearestConn(def, local), q, slide: 0, M: A.clone(), valid: true,
     planeOffset: hit.point.clone().sub(new THREE.Vector3().setFromMatrixPosition(A)), plane: new THREE.Plane().setFromNormalAndCoplanarPoint(vp.camera.getWorldDirection(new THREE.Vector3()).negate(), hit.point) };
+  // parts these are already inside (put there with Option) don't block the move, so they can be pulled back out
+  drag.noCollide = new Set();
+  for (const it of items) for (const u of findOverlaps(it.def, new THREE.Matrix4().fromArray(doc.parts.get(it.uid).m), uids, 4, false)) drag.noCollide.add(u);
+  drag.lastOk = { M: A.clone(), free: true };
   app.mode = 'drag'; detachGizmo();
-  setHint('Drag to a hole to plug in · <kbd>Shift</kbd>+scroll or <kbd>R</kbd> turn · <kbd>F</kbd> flip · <kbd>,</kbd> <kbd>.</kbd> slide · <kbd>Alt</kbd> move freely');
+  setHint('Drag to a hole to plug in · <kbd>Shift</kbd>+scroll or <kbd>R</kbd> turn · <kbd>F</kbd> flip · <kbd>,</kbd> <kbd>.</kbd> slide · hold <kbd>⌥ Option</kbd> to move freely, even through other parts');
   return true;
 }
 function updateDrag(ev) {
@@ -327,6 +417,7 @@ function updateDrag(ev) {
   if (!drag) return;
   markInteractive();
   let res;
+  const overlapOk = ev.altKey;
   if (ev.altKey || !app.settings.magnet) {
     const p = new THREE.Vector3();
     if (!rayFrom(ev).ray.intersectPlane(drag.plane, p)) return;
@@ -334,10 +425,12 @@ function updateDrag(ev) {
     const pos = p.sub(drag.planeOffset);
     const p0 = new THREE.Vector3().fromArray(drag.start.get(drag.anchor.uid), 12);
     pos.sub(p0); pos.set(Math.round(pos.x / st) * st, Math.round(pos.y / st) * st, Math.round(pos.z / st) * st).add(p0);
-    res = { M: new THREE.Matrix4().compose(pos, drag.q, new THREE.Vector3(1, 1, 1)), valid: true, free: true };
+    const M = new THREE.Matrix4().compose(pos, drag.q, new THREE.Vector3(1, 1, 1));
+    res = { M, valid: overlapOk || !groupHits(drag.items, M, hitSet(drag.uids, drag.noCollide)), free: true, step: st };
   } else {
-    res = computePose(ev, drag.items, drag.q, drag.grabConn, drag.slide, drag.uids, false, drag.turned);
+    res = computePose(ev, drag.items, drag.q, drag.grabConn, drag.slide, drag.uids, false, drag.turned, false, drag.noCollide);
   }
+  res = holdAtContact(drag, res, drag.items, drag.uids, overlapOk);
   drag.M.copy(res.M); drag.valid = res.valid; drag.snap = res.snap; drag.free = !!res.free;
   setSnapTarget(res.snap && res.snap.tc ? res.snap.tc.uid : null);
   for (const it of drag.items) {
@@ -361,6 +454,28 @@ function endDrag() {
   syncScene(); emit('edit'); attachGizmo();
 }
 
+// parts (outside the moving set) that the moving parts are already inside
+function alreadyInside(parts) {
+  const out = new Set(); const own = new Set(parts.keys());
+  for (const [u, m] of parts) { const p = doc.parts.get(u); const def = p && getDefSync(p.type); if (def) for (const o of findOverlaps(def, new THREE.Matrix4().fromArray(m), own, 4, false)) out.add(o); }
+  return out;
+}
+// would moving these parts (uid -> starting matrix) by delta put any of them inside another part? The first such part, or null
+function movedHits(parts, delta, noCollide) {
+  const ex = new Set([...parts.keys(), ...noCollide]);
+  for (const [u, m] of parts) {
+    const p = doc.parts.get(u); const def = p && getDefSync(p.type); if (!def) continue;
+    const h = findOverlaps(def, new THREE.Matrix4().multiplyMatrices(delta, new THREE.Matrix4().fromArray(m)), ex, 1);
+    if (h.length) return h[0];
+  }
+  return null;
+}
+function trackOption(ev) {
+  const down = !!ev.altKey;
+  if (down === optionDown) return;
+  optionDown = down; optionChanged(down);
+}
+
 // ---------------- gizmo ----------------
 let tc = null, pivot = null, gizmoStart = null;
 function initGizmo() {
@@ -372,12 +487,30 @@ function initGizmo() {
   tc.addEventListener('change', () => (vp.needsRender = true));
   tc.addEventListener('mouseDown', () => {
     gizmoStart = { pivot: pivot.matrix.clone(), parts: new Map(selectedParts().map((p) => [p.uid, p.m.slice()])) };
+    gizmoStart.lastOk = pivot.matrix.clone(); gizmoStart.noCollide = alreadyInside(gizmoStart.parts);
     app.mode = 'gizmo';
   });
   tc.addEventListener('objectChange', () => {
     if (!gizmoStart) return;
     pivot.updateMatrix();
-    const delta = pivot.matrix.clone().multiply(gizmoStart.pivot.clone().invert());
+    let delta = pivot.matrix.clone().multiply(gizmoStart.pivot.clone().invert());
+    if (!optionDown) {
+      // it may not go into another part, nor pass through one on the way: go as far as fits, from where it last fitted
+      const to = pivot.matrix.clone(), from = gizmoStart.lastOk.clone(); const startInv = gizmoStart.pivot.clone().invert();
+      const pf = new THREE.Vector3(), pt = new THREE.Vector3(), qf = new THREE.Quaternion(), qt = new THREE.Quaternion(), sc = new THREE.Vector3();
+      from.decompose(pf, qf, sc); to.decompose(pt, qt, sc);
+      const n = Math.max(1, Math.min(32, Math.ceil(Math.max(pf.distanceTo(pt) / 2, quatAngle(qf, qt) / 0.05))));
+      let ok = from, blocker = null;
+      for (let k = 1; k <= n; k++) {
+        const Mk = new THREE.Matrix4().compose(pf.clone().lerp(pt, k / n), qf.clone().slerp(qt, k / n), new THREE.Vector3(1, 1, 1));
+        blocker = movedHits(gizmoStart.parts, Mk.clone().multiply(startInv), gizmoStart.noCollide);
+        if (blocker) break;
+        ok = Mk;
+      }
+      if (blocker) { tellBlocked(gizmoStart, blocker); ok.decompose(pivot.position, pivot.quaternion, pivot.scale); pivot.updateMatrix(); }
+      gizmoStart.lastOk.copy(pivot.matrix);
+      delta = pivot.matrix.clone().multiply(startInv);
+    } else gizmoStart.lastOk.copy(pivot.matrix);
     for (const [u, m0] of gizmoStart.parts) { const mesh = vp.meshes.get(u); if (!mesh) continue; mesh.matrix.multiplyMatrices(delta, new THREE.Matrix4().fromArray(m0)); mesh.matrixWorldNeedsUpdate = true; }
     if (tc.mode === 'rotate') { const e = new THREE.Euler().setFromQuaternion(pivot.quaternion); setHint(`Turn ${(THREE.MathUtils.radToDeg(e.x + e.y + e.z)).toFixed(0)}°`); }
     else { const d = new THREE.Vector3().setFromMatrixPosition(delta); setHint(`Move ${d.x.toFixed(1)}, ${d.y.toFixed(1)}, ${d.z.toFixed(1)} mm`); }
@@ -417,11 +550,23 @@ function detachGizmo() { if (tc) tc.detach(); }
 export function setGizmoMode(m) { app.settings.gizmo = m; attachGizmo(); appEmit('settings'); }
 
 // ---------------- transforms on the selection ----------------
-export function transformSelection(fn, label) {
+// collide: false for exact numbers typed in the Details tab (there's no Option to hold while typing)
+export function transformSelection(fn, label, { collide = true } = {}) {
   const parts = selectedParts().filter((p) => !isPartLocked(p));
   if (!parts.length) return;
+  const next = parts.map((p) => fn(new THREE.Matrix4().fromArray(p.m), p));
+  if (collide && !optionDown) {
+    const before = new Map(parts.map((p) => [p.uid, p.m.slice()]));
+    const ex = new Set([...before.keys(), ...alreadyInside(before)]);
+    let hit = null;
+    for (let i = 0; i < parts.length && !hit; i++) hit = findOverlaps(getDefSync(parts[i].type), next[i], ex, 1)[0] || null;
+    if (hit) {
+      toast(`Can't ${label === 'Turn' ? 'turn' : 'move'} it there: it would go into the ${partName(hit)}. Hold ⌥ Option to allow it.`, 'warn', 2600);
+      return;
+    }
+  }
   checkpoint(label);
-  for (const p of parts) p.m = fn(new THREE.Matrix4().fromArray(p.m), p).toArray();
+  parts.forEach((p, i) => { p.m = next[i].toArray(); });
   syncScene(); emit('edit'); attachGizmo();
 }
 function selectionPivot() {
@@ -488,6 +633,8 @@ export function initInteraction() {
   window.addEventListener('pointerup', onUp);
   dom.addEventListener('dblclick', onDbl);
   window.addEventListener('keydown', onKey);
+  window.addEventListener('keydown', trackOption, true); window.addEventListener('keyup', trackOption, true);
+  window.addEventListener('blur', () => { if (optionDown) { optionDown = false; optionChanged(false); } });
   window.addEventListener('wheel', onWheelTurn, { capture: true, passive: false });
   dom.addEventListener('pointerleave', () => { if (place) { place.ghost.visible = false; clearRings(); setSnapTarget(null); vp.needsRender = true; } });
   vp.controls.addEventListener('change', layoutRings); // zooming keeps the rings their on-screen size
@@ -514,6 +661,7 @@ function onDown(ev) {
 
 let hoverRaf = 0;
 function onMove(ev) {
+  optionDown = ev.altKey;
   if (ev.target !== vp.renderer.domElement && !down && !drag) return;
   if (app.mode === 'place') { if (ev.target === vp.renderer.domElement) queueMove(ev, updatePlacement); return; }
   if (down && !down.moved && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 5) {
