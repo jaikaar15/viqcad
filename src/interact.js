@@ -5,7 +5,7 @@ import { vp, pickPart, pickGround, pickField, fieldRestZ, project, syncScene, ma
 import { doc, checkpoint, addPart, removeParts, emit, undo, redo, isPartLocked, isPartVisible } from './doc.js';
 import { loadDef, getDefSync, byId } from './library.js';
 import { solveSnap, fitTypes, findOverlaps, collidesGroup, nearestConn, connectedComponent, connectionGraph, partConn, worldBoxOf } from './snap.js';
-import { HALF, PITCH, modKey, quatAngle } from './util.js';
+import { HALF, PITCH, modKey, optKey, isMac, quatAngle } from './util.js';
 import { toast, setHint, openMenu, closeMenu } from './ui-core.js';
 
 export const app = {
@@ -67,7 +67,7 @@ export async function startPlacement(items, opts = {}) {
     slide: 0, ghost, M: new THREE.Matrix4(), valid: true, keep: false, label: opts.label || 'Add part', fromLibrary: !!opts.fromLibrary,
   };
   app.mode = 'place';
-  setHint(`<b>${items.length > 1 ? items.length + ' parts' : (byId.get(items[0].type)?.name || items[0].type)}</b> — click to place · <kbd>R</kbd> or <kbd>Shift</kbd>+scroll turn · <kbd>F</kbd> flip · <kbd>Tab</kbd> other hole · hold <kbd>⌥ Option</kbd> to place freely, even inside other parts`, [
+  setHint(`<b>${items.length > 1 ? items.length + ' parts' : (byId.get(items[0].type)?.name || items[0].type)}</b> — click to place · <kbd>R</kbd> or <kbd>Shift</kbd>+scroll turn · <kbd>F</kbd> flip · <kbd>Tab</kbd> other hole · hold <kbd>${optKey}</kbd> to place freely, even inside other parts`, [
     { label: '↺', title: 'Turn left (Shift+R)', run: () => turnPlacing(-1) }, { label: '↻', title: 'Turn right (R)', run: () => turnPlacing(1) },
     { label: 'Flip', title: 'Flip over (F)', run: () => flipPlacing() }, { label: 'Cancel', run: cancelPlacement }]);
   if (opts.event) updatePlacement(opts.event);
@@ -174,7 +174,7 @@ const partName = (uid) => { const p = doc.parts.get(uid); return (p && byId.get(
 function tellBlocked(st, uid) {
   if (st.toldBlock || !uid) return;
   st.toldBlock = true;
-  toast(`Stopped against the ${partName(uid)}. Hold ⌥ Option to move through other parts.`, 'info', 3200);
+  toast(`Stopped against the ${partName(uid)}. Hold ${optKey} to move through other parts.`, 'info', 3200);
 }
 // A pose that would go into another part is not taken: the parts stay at the last pose that fitted. Sliding freely
 // (not plugged into a hole) the path there is checked too, so a quick move can't jump through a part: they go as far
@@ -409,7 +409,7 @@ function beginDrag(ev) {
   for (const it of items) for (const u of findOverlaps(it.def, new THREE.Matrix4().fromArray(doc.parts.get(it.uid).m), uids, 4, false)) drag.noCollide.add(u);
   drag.lastOk = { M: A.clone(), free: true };
   app.mode = 'drag'; detachGizmo();
-  setHint('Drag to a hole to plug in · <kbd>Shift</kbd>+scroll or <kbd>R</kbd> turn · <kbd>F</kbd> flip · <kbd>,</kbd> <kbd>.</kbd> slide · hold <kbd>⌥ Option</kbd> to move freely, even through other parts');
+  setHint(`Drag to a hole to plug in · <kbd>Shift</kbd>+scroll or <kbd>R</kbd> turn · <kbd>F</kbd> flip · <kbd>,</kbd> <kbd>.</kbd> slide · hold <kbd>${optKey}</kbd> to move freely, even through other parts`);
   return true;
 }
 function updateDrag(ev) {
@@ -471,6 +471,7 @@ function movedHits(parts, delta, noCollide) {
   return null;
 }
 function trackOption(ev) {
+  if (ev.key === 'Alt' && !isMac && (place || drag)) ev.preventDefault();   // on Windows a lone Alt would jump to the browser's menu
   const down = !!ev.altKey;
   if (down === optionDown) return;
   optionDown = down; optionChanged(down);
@@ -561,7 +562,7 @@ export function transformSelection(fn, label, { collide = true } = {}) {
     let hit = null;
     for (let i = 0; i < parts.length && !hit; i++) hit = findOverlaps(getDefSync(parts[i].type), next[i], ex, 1)[0] || null;
     if (hit) {
-      toast(`Can't ${label === 'Turn' ? 'turn' : 'move'} it there: it would go into the ${partName(hit)}. Hold ⌥ Option to allow it.`, 'warn', 2600);
+      toast(`Can't ${label === 'Turn' ? 'turn' : 'move'} it there: it would go into the ${partName(hit)}. Hold ${optKey} to allow it.`, 'warn', 2600);
       return;
     }
   }

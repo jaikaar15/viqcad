@@ -104,7 +104,7 @@ export function removeFolder(fid, keepParts = true) {
 // ---------- autosave ----------
 const KEY = 'viqcad.autosave.v1';
 export function autosave() {
-  try { const s = JSON.stringify(serialize(true)); if (s !== lastSaved) { localStorage.setItem(KEY, s); lastSaved = s; } } catch (e) { /* quota */ }
+  try { const s = JSON.stringify(serialize(true)); if (s !== lastSaved) { localStorage.setItem(KEY, s); lastSaved = s; } } catch (e) { window.dispatchEvent(new Event('cad-autosave-failed')); }   // no room, or a private window
 }
 export function restoreAutosave() {
   try { const s = localStorage.getItem(KEY); if (!s) return false; load(JSON.parse(s)); lastSaved = s; return doc.parts.size > 0 || doc.folders.size > 0; } catch (e) { return false; }

@@ -111,3 +111,6 @@ export function pickFile(accept) {
 
 export const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 export const modKey = (e) => (isMac ? e.metaKey : e.ctrlKey);
+export const optKey = isMac ? '⌥ Option' : 'Alt';
+/** True on the website (tools/build-site.mjs marks its page); false in the Mac app and in the project folder. */
+export const onSite = !window.__isNativeApp && !!document.querySelector('meta[name="viqcad-site"]');

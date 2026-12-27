@@ -1,6 +1,7 @@
 // Panels and menus.
 import * as THREE from 'three';
-import { el, COLORS, COLOR_NAMES, colorHex, PITCH, HALF, modKey, debounce, fmtLen } from './util.js';
+import { MAC_APP } from './feat-site.js';
+import { el, COLORS, COLOR_NAMES, colorHex, PITCH, HALF, modKey, optKey, onSite, debounce, fmtLen } from './util.js';
 import { doc, onChange, emit, checkpoint, addFolder, removeFolder, folderChain, partsInFolder, folderDescendants, canUndo, canRedo, undo, redo, isPartVisible } from './doc.js';
 import { vp, syncScene, fitView, viewFrom, setOrtho, setIsolate, defaultColorFor, requestRender } from './viewport.js';
 import { catalog, byId, searchParts, GROUPS, loadDef, getDefSync, isAvailable, partCount, partsBundled } from './library.js';
@@ -101,7 +102,8 @@ function buildTopbar() {
     ],
     Help: () => [
       { label: 'Keyboard shortcuts', key: '?', run: showShortcuts },
-      { label: 'About VIQCAD', run: () => modal('VIQCAD for VEX IQ', el('div', { class: 'about' }, el('p', {}, 'A free 3D builder for VEX IQ robots. Parts come from VEX\'s official IQ CAD (', String(catalog.length), ' parts).'), el('p', { class: 'muted' }, 'VEX and VEX IQ are trademarks of Innovation First, Inc. This tool is an independent project.'))) },
+      ...(onSite ? [{ label: 'Get the Mac app ↗', run: () => { window.open(MAC_APP, '_blank', 'noopener'); } }] : []),
+      { label: 'About VIQCAD', run: () => modal('VIQCAD for VEX IQ', el('div', { class: 'about' }, el('p', {}, 'A free 3D builder for VEX IQ robots. Parts come from VEX\'s official IQ CAD (', String(catalog.length), ' parts).'), onSite ? el('p', {}, 'Your robots and parts stay in this browser. Nothing you build is uploaded.') : null, el('p', { class: 'muted' }, 'VEX and VEX IQ are trademarks of Innovation First, Inc. This tool is an independent project.'))) },
     ],
   };
   const left = el('div', { class: 'tb-left' },
@@ -167,7 +169,7 @@ function globalKeys(ev) {
 function showShortcuts() {
   const rows = [
     ['Pick up a part', 'Click it in the parts panel (or drag it in)'], ['Place / place another', 'Click / Shift+click'], ['Turn the part in your hand', 'R or Shift+scroll (round its pin) · Shift+R reverses'], ['Flip it over / tip it over', 'F / X, Y, Z'],
-    ['Slide along a pin or shaft', ', and .'], ['Use a different hole to grab', 'Tab'], ['Move or place freely, even inside other parts', 'Hold ⌥ Option'], ['Snapping on/off', 'M'],
+    ['Slide along a pin or shaft', ', and .'], ['Use a different hole to grab', 'Tab'], ['Move or place freely, even inside other parts', 'Hold ' + optKey], ['Snapping on/off', 'M'],
     ['Move arrows / turn rings', 'W / E'], ['Nudge half a pitch', 'Arrow keys · Shift+↑↓ or PgUp/PgDn = up/down'], ['Quarter turn selection', 'R, X, Y, Z'],
     ['Select connected parts', 'Double-click'], ['Box select', 'Shift+drag on empty space'], ['Duplicate / copy / paste', kb('D') + ' / ' + kb('C') + ' / ' + kb('V')],
     ['Undo / redo', kb('Z') + ' / ' + kb('⇧Z')], ['Hide / isolate / show all', 'H / I / Shift+H'], ['Lock parts', 'L'], ['New module from selection', kb('G')],

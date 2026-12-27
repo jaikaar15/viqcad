@@ -97,9 +97,12 @@ node tools/build-parts.mjs <folder-of-VEX-STEP-files> [...]   # your own VEX dow
 node tools/build.mjs            # src/ → app.js (add --dev for unminified)
 node tools/thumb-bake.mjs       # then open http://127.0.0.1:5199 and run cad.bakeThumbs()
 bash tools/make-app.sh          # → VIQCAD.app
+node tools/build-site.mjs       # → dist/viqcad-site/ and dist/viqcad-site.zip, the website version (no VEX models in it)
 ```
 
 `tools/build-parts.mjs` and the app's **Get VEX parts** screen share one converter (`src/partconv.js`), so both make identical parts. When `parts/` holds built parts (with `parts/bundled.js`), the app in this folder uses them directly; `VIQCAD_BUNDLE_PARTS=1 bash tools/make-app.sh` puts them inside the app, for your own copy only. Releases never include VEX's models: `tools/release.sh` refuses to package them. The STEP reader in `lib/occt/` is occt-import-js (LGPL-2.1, unmodified).
+
+The website version is the same app with a few changes in `src/feat-site.js`: the Codex button points to the Mac app, and it reminds people to save a file, because a website can only keep robots in the browser. To put it online, drop `dist/viqcad-site.zip` into a Cloudflare Pages project (**Drag and drop your files**). `_headers` holds its security rules and `404.html` stops missing files from returning the home page.
 
 Self-test the built app (writes results and a window snapshot, then quits). `VIQCAD_PARTS_DIR` keeps test parts out of your real folder, and `VIQCAD_SELFTEST_IMPORT` imports a zip served from localhost first:
 `VIQCAD_SELFTEST=/tmp/selftest.json VIQCAD_PARTS_DIR=/tmp/parts ./VIQCAD.app/Contents/MacOS/VIQCAD`

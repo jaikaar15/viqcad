@@ -141,6 +141,7 @@ async function convert(jobs, ui) {
 }
 
 // ---------------------------------------------------------------- the screen
+const nParts = (n, what = 'part') => `${n} ${what}${n === 1 ? '' : 's'}`;
 let open_ = null;
 function open() {
   if (open_) return;
@@ -153,7 +154,7 @@ function open() {
   const dirIn = el('input', { type: 'file', webkitdirectory: true, multiple: true, style: { display: 'none' } });
   const have = () => partsBundled()
     ? 'This copy of VIQCAD already has every part built in.'
-    : partCount() ? `You have ${partCount()} VEX parts on this ${store.kind === 'app' ? 'Mac' : 'browser'}. Add more any time.` : 'No parts yet.';
+    : partCount() ? `You have ${nParts(partCount(), 'VEX part')} ${store.kind === 'app' ? 'on this Mac' : 'in this browser'}. Add more any time.` : 'No parts yet.';
   const haveEl = el('div', { class: 'gp-have' }, have());
 
   const run = async (fileList) => {
@@ -175,7 +176,7 @@ function open() {
       const { made, failed } = await convert(jobs, ui);
       bar.firstChild.style.width = '100%';
       const mins = (performance.now() - t0) / 60000;
-      status.textContent = (ui.cancelled ? `Stopped. Kept the ${made.length} parts made so far.` : `Done: ${made.length} parts made`) + (mins >= 1 ? ` in ${mins.toFixed(0)} min.` : '.');
+      status.textContent = (ui.cancelled ? `Stopped. Kept the ${nParts(made.length)} made so far.` : `Done: ${nParts(made.length)} made`) + (mins >= 1 ? ` in ${mins.toFixed(0)} min.` : '.');
       if (failed.length) note(`${failed.length} couldn't be read: ${failed.slice(0, 6).join('; ')}${failed.length > 6 ? '…' : ''}`);
       if (unknown.length) note(`${unknown.length} STEP files weren't VEX IQ parts and were left out.`);
       if (!ui.cancelled) {
@@ -186,7 +187,7 @@ function open() {
       }
       if (!store.keeps) note("This browser won't keep the parts after you close the page. The Mac app keeps them.");
       haveEl.textContent = have();
-      if (made.length) toast(`${made.length} VEX parts ready`, 'info', 4000);
+      if (made.length) toast(`${nParts(made.length, 'VEX part')} ready`, 'info', 4000);
     } catch (e) {
       status.textContent = 'Something went wrong: ' + e.message;
     } finally {

@@ -19,6 +19,7 @@ export function newDoc() {
 export function saveFile() {
   download((doc.name || 'robot').replace(/[\\/:*?"<>|]/g, '_') + '.iqcad', JSON.stringify(serialize(true)), 'application/json');
   toast('Saved ' + doc.name + '.iqcad');
+  window.dispatchEvent(new Event('cad-saved'));
 }
 async function readRobot() {
   const f = await pickFile('.iqcad,.json,.ldr,.mpd'); if (!f) return null;

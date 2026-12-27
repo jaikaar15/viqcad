@@ -8,6 +8,7 @@
     "build": "node tools/build.mjs",
     "serve": "node tools/serve.mjs",
     "app": "bash tools/make-app.sh",
+    "site": "node tools/build-site.mjs",
     "release": "bash tools/release.sh"
   },
   "devDependencies": {
