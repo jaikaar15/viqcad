@@ -80,6 +80,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let bg = NSColor(srgbRed: 0x0e/255.0, green: 0x0f/255.0, blue: 0x11/255.0, alpha: 1)
 
         let config = WKWebViewConfiguration()
+        // a self-test never sees or changes the person's own saved robot and settings, also while their VIQCAD is open
+        if selftestOut != nil { config.websiteDataStore = .nonPersistent() }
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
         config.setValue(true, forKey: "allowUniversalAccessFromFileURLs")
