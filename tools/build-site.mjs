@@ -1,4 +1,4 @@
-// Build the website version of VIQCAD: dist/viqcad-site/ and dist/viqcad-site.zip, ready to drop into Cloudflare Pages.
+// Build the website version of VIQCAD: dist/viqcad-site/ and dist/viqcad-site.zip, ready to upload to Cloudflare.
 //   node tools/build-site.mjs                  the public site: no VEX models, people add their own VEX download
 //   node tools/build-site.mjs --vex-parts      also puts this computer's converted VEX parts in. Only with VEX's
 //                                              written permission: everyone who opens the site gets those models.

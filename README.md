@@ -1,14 +1,19 @@
 # VIQCAD: a VEX IQ CAD
 
-Build VEX IQ robots on your Mac with the real VEX IQ parts. Pins click into holes, beams stack, shafts slide through gears, tires go on hubs, and you can run the motors. Then write a program and watch your robot drive it on the field, or ask Codex to build with you.
+**Try it in your browser: [viqcad.com](https://viqcad.com)**
+
+Build VEX IQ robots in your browser or on your Mac with the real VEX IQ parts. Pins click into holes, beams stack, shafts slide through gears, tires go on hubs, and you can run the motors. Then write a program and watch your robot drive it on the field, or ask Codex to build with you (Mac app only).
 
 ## Open it
 
-Double-click `VIQCAD.app`. Your work saves itself while you build. Use **File → Save robot file** to keep a `.iqcad` file.
+- **In your browser:** go to [viqcad.com](https://viqcad.com) on a computer. There's nothing to install and no account. Your robots stay in that browser and aren't uploaded, so clearing its data deletes them.
+- **On a Mac:** [download the app](#download-and-updates) and double-click `VIQCAD.app`. Building with Codex works only here.
+
+Your work saves itself while you build. Use **File → Save robot file** to keep a `.iqcad` file. It opens in both.
 
 ## The VEX parts
 
-VEX shares the CAD model of every VEX IQ part as a free download, but those models are VEX's to share, so VIQCAD doesn't include them. The first time you open VIQCAD it asks for them:
+VEX shares the CAD model of every VEX IQ part as a free download, but those models are VEX's to share, so the Mac app doesn't include them. The first time you open it, it asks for them:
 
 1. Click **Open VEX's CAD page** and download the VEX IQ STEP files: the all-parts zip, plus the electronics and pneumatics if you use them. ([VEX's CAD page](https://kb.vex.com/hc/en-us/articles/360044338912-CAD-Resources-for-VEX-IQ))
 2. Drop the downloads into VIQCAD as they are (the .zip, a folder, or STEP files).
@@ -102,7 +107,7 @@ node tools/build-site.mjs       # → dist/viqcad-site/ and dist/viqcad-site.zip
 
 `tools/build-parts.mjs` and the app's **Get VEX parts** screen share one converter (`src/partconv.js`), so both make identical parts. When `parts/` holds built parts (with `parts/bundled.js`), the app in this folder uses them directly; `VIQCAD_BUNDLE_PARTS=1 bash tools/make-app.sh` puts them inside the app, for your own copy only. Releases never include VEX's models: `tools/release.sh` refuses to package them. The STEP reader in `lib/occt/` is occt-import-js (LGPL-2.1, unmodified).
 
-The website version is the same app with a few changes in `src/feat-site.js`: the Codex button points to the Mac app, and it reminds people to save a file, because a website can only keep robots in the browser. To put it online, drop `dist/viqcad-site.zip` into a Cloudflare Pages project (**Drag and drop your files**). `_headers` holds its security rules and `404.html` stops missing files from returning the home page.
+The website version is the same app with a few changes in `src/feat-site.js`: the Codex button points to the Mac app, and it reminds people to save a file, because a website can only keep robots in the browser. [viqcad.com](https://viqcad.com) runs on Cloudflare Workers. To update it, open the `viqcad` project under **Workers & Pages** in Cloudflare, click **New deployment** and drop in the zip. For a new project, choose **Upload your static files**. `_headers` holds its security rules and `404.html` stops missing files from returning the home page.
 
 Self-test the built app (writes results and a window snapshot, then quits). `VIQCAD_PARTS_DIR` keeps test parts out of your real folder, and `VIQCAD_SELFTEST_IMPORT` imports a zip served from localhost first:
 `VIQCAD_SELFTEST=/tmp/selftest.json VIQCAD_PARTS_DIR=/tmp/parts ./VIQCAD.app/Contents/MacOS/VIQCAD`
