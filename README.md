@@ -1,6 +1,6 @@
 # VIQCAD: a VEX IQ CAD
 
-Build VEX IQ robots on your Mac with the real VEX IQ parts. Pins click into holes, beams stack, shafts slide through gears, tires go on hubs, and you can run the motors.
+Build VEX IQ robots on your Mac with the real VEX IQ parts. Pins click into holes, beams stack, shafts slide through gears, tires go on hubs, and you can run the motors. Then write a program and watch your robot drive it on the field, or ask Codex to build with you.
 
 ## Open it
 
@@ -21,7 +21,7 @@ Get the newest **VIQCAD-x.y.z.zip** from this project's GitHub **Releases** page
 
 - **First open:** VIQCAD isn't signed with an Apple Developer ID, so macOS stops the first open. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to VIQCAD. You only do this once.
 - **Updates:** VIQCAD checks GitHub once a day when it starts, and any time from **VIQCAD → Check for Updates…**. Nothing changes until you click **Update Now**. It then downloads the new version, checks it's really VIQCAD and the version promised, swaps it in and reopens. Your robots, modules and settings are kept.
-- **Codex** needs the [Codex CLI](https://developers.openai.com/codex/cli/) and Node.js 18 or newer on your Mac.
+- **Codex is optional.** Only the **Build with Codex** panel needs it: see [Building with Codex](#building-with-codex). Everything else works without it.
 
 ### Making a release (maintainers)
 
@@ -64,7 +64,7 @@ Gears, sprockets, pulleys, wheels, hubs, collars, spacers and washers go onto a 
 - **Graphics:** lighting with soft shadows, ambient occlusion, floor reflections (View menu), a yellow selection outline and a view cube.
 - **Run motors** (Space): each Smart Motor gets a speed slider. Gears mesh at the right ratio and direction, chains drive sprockets, and linkages swing. Jams and stalls are explained in plain words.
 - **Code** (⌘E, or the Build / Code switch): write a VEX IQ Python program and watch the robot you built run it.
-  - **Blocks, Python and a flowchart** are three views of one program. Change one and the others follow; show any two side by side.
+  - **Blocks, Python and a flowchart** are three views of one program. Change the blocks or the Python and the rest follow; show any two side by side.
   - **The robot is read from the CAD:** ports, motor names, which wheels are left and right, the gear ratio, how far one motor turn drives and which way sensors point. Change any of it under **Robot**.
   - **Run** it on the Level Up field with the real gears, chains and arms moving. Pause, step line by line, click a line number to stop there, see variables, sensor values and the Brain screen, and run from ¼× to 4×.
   - **Drive** it with the keyboard, the on-screen controller or a gamepad.
@@ -108,7 +108,7 @@ Self-test the built app (writes results and a window snapshot, then quits). `VIQ
 
 ## Building with Codex
 
-Click **Codex** in the top bar. Codex can build with you:
+Click **Codex** in the top bar and say what you want, like "build a drivetrain with four omni wheels". Codex can build with you:
 
 - It adds parts and plugs them together like you would: pins into holes, beams onto pins, gears onto shafts, tires onto hubs.
 - It moves, turns, recolours, groups and deletes parts, and can point at parts by selecting them.
@@ -116,25 +116,43 @@ Click **Codex** in the top bar. Codex can build with you:
 - It asks *you* when a choice is yours: a question card with buttons appears in the panel.
 - Every change it makes is one undo step (⌘Z).
 
-**Dictation:** click the mic (or press ⌥Space), talk, then click again. Whisper writes it out in the message box in about a second, so you can check it before sending. Esc cancels. Whisper runs on this Mac (whisper.cpp with the large-v3-turbo model in `~/.viqcad/models/`), so your voice never leaves the computer. The first time, macOS asks to allow the microphone.
+Codex works on the robot itself. It can't see or change your program in **Code** yet.
 
-Choose **Share my view** to include a picture with your next message. The model picker uses the local Codex model list when available. **Stop** ends the current turn. **＋** starts a new thread. The panel keeps a local transcript. Restarting the bridge begins a new Codex session.
+### Setting it up
 
-The panel uses your existing Codex login. If prompted, click **Sign in…** to run `codex login` in Terminal, then **I've signed in**. For dictation, install `whisper-cpp` and put a Whisper model file (`ggml-*.bin`) in `~/.viqcad/models/`.
+You need:
 
-### Using VIQCAD from a separate Codex chat
+- **Codex:** the [Codex CLI](https://developers.openai.com/codex/cli/). If you have the ChatGPT or Codex app in Applications, VIQCAD uses the Codex inside it when there is one.
+- **Node.js** 18 or newer, from [nodejs.org](https://nodejs.org). The one inside the ChatGPT app works too, when it has one.
 
-Keep the design open in VIQCAD. The panel's **⋯** menu shows a one-time setup command for the current installation. From a source checkout you can also run
+If you're already signed in to Codex, the panel is ready. If not, press **Sign in…**: a Terminal window opens and your browser asks you to sign in with ChatGPT. VIQCAD never sees your password. Then press **I've signed in**.
+
+### Using the panel
+
+- **Share my view** sends a picture of what you're looking at with your message.
+- **The model menu** lists the models your Codex offers.
+- **Stop** ends a reply early. **＋** starts a new conversation.
+- The panel keeps your messages on this Mac. After you quit VIQCAD, Codex starts fresh and doesn't remember the earlier chat.
+
+**Dictation:** click the mic (or press ⌥Space), talk, then click again. The words appear in the message box so you can check them before sending. Esc cancels. Whisper does this on your Mac, so your voice never leaves the computer. To set it up, run `brew install whisper-cpp` and put a Whisper model file (`ggml-*.bin`, such as large-v3-turbo) in `~/.viqcad/models/`. The first time, macOS asks to allow the microphone.
+
+### From a separate Codex chat
+
+You can also use VIQCAD's tools from Codex outside the app. Keep your robot open in VIQCAD, then run the setup command shown in the panel's **⋯** menu, once. From a source checkout, this does the same:
 
 ```bash
 codex mcp add viqcad -- "$(command -v node)" "$PWD/bridge/stdio.mjs"
-codex mcp get viqcad
 ```
 
-Open a new Codex chat and try “Use VIQCAD to inspect the open robot and report any loose parts. Leave the design unchanged.” To disconnect this integration from standalone Codex, run `codex mcp remove viqcad`.
+Start a new Codex chat and try "Use VIQCAD to inspect the open robot and report any loose parts. Leave the design unchanged." To disconnect it again, run `codex mcp remove viqcad`.
 
-### Local bridge
+### What it can reach
 
-The Mac app starts `bridge/codex-bridge.mjs`. For browser use, run `node bridge/codex-bridge.mjs` before opening the page. The bridge listens on 127.0.0.1:5290 and authenticates with `~/.viqcad/bridge.json`. Keep that file and the generated `bridge-config.js` private. The log is in `~/.viqcad/bridge.log`.
+- **On your Mac:** the panel runs Codex read-only, with its shell and web search switched off and your own Codex settings ignored. VIQCAD's CAD tools (`bridge/tools.mjs`) are what it works with.
+- **Sent to OpenAI:** your messages, the pictures you share and what the tools report about your robot go to OpenAI through your Codex sign-in. Codex may keep its own history of the chat.
 
-The panel starts `codex exec --json` per turn and resumes the same thread. It ignores the user config, uses a read-only sandbox, disables shell and web search, and enables the VIQCAD MCP tools for the turn. Prompts, shared views and CAD tool results can be sent to your Codex model. The CLI may store session history. The standalone stdio adapter lists tools even before the app opens and forwards calls to the same authenticated /mcp endpoint. All CAD operations run in the active window through `src/feat-codex.js`.
+### How it works (for developers)
+
+The Mac app starts `bridge/codex-bridge.mjs`; in a browser, run `node bridge/codex-bridge.mjs` before opening the page. It listens on 127.0.0.1:5290 only, behind a private key in `~/.viqcad/bridge.json`. Never share that file or the generated `bridge-config.js`. For each message it runs `codex exec --json` (`bridge/codex.mjs`) and resumes the same thread.
+
+Each tool call goes to the open VIQCAD window, which does the work in `src/feat-codex.js`. `bridge/stdio.mjs` passes on calls from separate Codex chats, and lists the tools even when VIQCAD is closed. The log is `~/.viqcad/bridge.log`.
