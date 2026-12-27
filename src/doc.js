@@ -10,6 +10,7 @@ export const doc = {
   bands: new Map(),     // uid -> {uid, kind:'band'|'tube'|'chain', ...}
   comments: new Map(),  // uid -> {uid, text, pos:[x,y,z], part, author, time, resolved}
   versions: [],         // [{id, name, time, data}]
+  code: null,           // Code mode's program and port setup (code/robot.js), or null
   meta: { created: Date.now() },
 };
 
@@ -25,10 +26,13 @@ export function serialize(includeVersions = false) {
     folders: [...doc.folders.values()],
     bands: [...doc.bands.values()],
     comments: [...doc.comments.values()],
+    ...(doc.code ? { code: doc.code } : {}),
     ...(includeVersions ? { versions: doc.versions } : {}),
   };
 }
-export function load(data, { keepVersions = false } = {}) {
+export function load(data, { keepVersions = false, keepCode = false } = {}) {
+  // undoing a change to the parts must not undo the program too (Code mode has its own undo)
+  if (!(keepCode && (doc.meta?.created ?? 0) === (data.meta?.created ?? 0))) doc.code = data.code ? JSON.parse(JSON.stringify(data.code)) : null;
   doc.name = data.name || 'Untitled robot';
   doc.meta = data.meta || { created: Date.now() };
   doc.parts = new Map((data.parts || []).map((p) => [p.uid, { ...p, m: p.m.slice() }]));
@@ -41,20 +45,21 @@ export function load(data, { keepVersions = false } = {}) {
 // ---------- history ----------
 const undoStack = [], redoStack = [];
 let lastSaved = null;
-export function checkpoint(label = 'Edit') {
-  undoStack.push({ label, state: JSON.stringify(serialize()) });
+/** all: the change swaps the whole robot, program included, so undoing it must bring the program back too. */
+export function checkpoint(label = 'Edit', { all = false } = {}) {
+  undoStack.push({ label, all, state: JSON.stringify(serialize()) });
   if (undoStack.length > 150) undoStack.shift();
   redoStack.length = 0;
 }
 export function undo() {
   const s = undoStack.pop(); if (!s) return null;
-  redoStack.push({ label: s.label, state: JSON.stringify(serialize()) });
-  load(JSON.parse(s.state), { keepVersions: true }); emit('undo'); return s.label;
+  redoStack.push({ label: s.label, all: s.all, state: JSON.stringify(serialize()) });
+  load(JSON.parse(s.state), { keepVersions: true, keepCode: !s.all }); emit('undo'); return s.label;
 }
 export function redo() {
   const s = redoStack.pop(); if (!s) return null;
-  undoStack.push({ label: s.label, state: JSON.stringify(serialize()) });
-  load(JSON.parse(s.state), { keepVersions: true }); emit('redo'); return s.label;
+  undoStack.push({ label: s.label, all: s.all, state: JSON.stringify(serialize()) });
+  load(JSON.parse(s.state), { keepVersions: true, keepCode: !s.all }); emit('redo'); return s.label;
 }
 export const canUndo = () => undoStack.length > 0;
 export const canRedo = () => redoStack.length > 0;

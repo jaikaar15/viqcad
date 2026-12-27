@@ -1,5 +1,5 @@
-// The CAD tools Claude gets (MCP tool definitions) and the instructions that come with them. The tools run inside the
-// VIQCAD page (src/feat-claude.js); every change is one undoable step.
+// The CAD tools Codex gets (MCP tool definitions) and the instructions that come with them. The tools run inside the
+// VIQCAD page (src/feat-codex.js); every change is one undoable step.
 
 const vec3 = { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 };
 const uids = { type: 'array', items: { type: 'string' }, minItems: 1, description: 'part ids (the "uid" values from get_model)' };
@@ -101,7 +101,13 @@ export const TOOLS = [
   },
 ];
 
-export const SYSTEM_PROMPT = `You are designing a VEX IQ robot together with the user inside VIQCAD, a CAD app on their Mac. You can only act on the model through the mcp__cad tools; you have no files, shell or web.
+// Standalone clients can distinguish inspection from changes to the design.
+const inspection = new Set(['get_model', 'search_parts', 'part_info', 'list_connectors', 'run_check', 'look']);
+for (const tool of TOOLS) {
+  tool.annotations = { readOnlyHint: inspection.has(tool.name), openWorldHint: false };
+}
+
+export const SYSTEM_PROMPT = `You are designing a VEX IQ robot together with the user inside VIQCAD, a CAD app on their Mac. Use the viqcad MCP tools to work on the active model. Start with get_model to inspect the open design. For CAD work, use only these tools, never shell commands, files or web search. Use the VIQCAD ask_user tool for design questions in the panel.
 
 How the CAD works:
 - Units are millimetres. Z is up; the floor (or field tiles) is z = 0. 1 VEX IQ pitch = 12.7 mm (hole spacing); a beam is 6.35 mm thick.

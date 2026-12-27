@@ -12,7 +12,7 @@ import { toast } from './ui-core.js';
 
 export function newDoc() {
   if (doc.parts.size && !confirm('Start a new robot? Unsaved changes stay in Versions only if you saved a version.')) return;
-  checkpoint('New robot');
+  checkpoint('New robot', { all: true });
   load({ name: 'Untitled robot', parts: [], folders: [] }, { keepVersions: false });
   clearSelection(); syncScene(); emit('load'); fitView(null);
 }

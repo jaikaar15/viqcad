@@ -7,7 +7,7 @@
 // - A marker makes this happen once; self-test windows never migrate.
 const MARK = 'viqcad.migrated.v2';
 if (!globalThis.VIQCAD_SELFTEST) {
-  // localStorage only: sessionStorage holds the window's Claude link id, which must stay unique per window
+  // localStorage only: sessionStorage holds the window's Codex link id, which must stay unique per window
   for (const store of [globalThis.localStorage]) {
     try {
       if (store.getItem(MARK)) continue;

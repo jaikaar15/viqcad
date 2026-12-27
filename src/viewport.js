@@ -478,10 +478,16 @@ export function viewFrom(dir) {
   const t = vp.controls.target.clone(); const d = vp.camera.position.distanceTo(t);
   animateCamera(t, t.clone().addScaledVector(dir.clone().normalize(), d));
 }
-let camAnim = null;
+let camAnim = null, camEnds = null;
+/** Drop a camera move that is still playing (Code mode places the camera itself). */
+export function stopCamera() { if (camAnim) vp.onFrame.delete(camAnim); camAnim = camEnds = null; }
+/** Slide the view sideways, also while a camera move is playing, so it can keep up with a driving robot. */
+export function shiftView(dx, dy) {
+  for (const v of camEnds && vp.onFrame.has(camAnim) ? camEnds : [vp.controls.target, vp.camera.position]) { v.x += dx; v.y += dy; }
+}
 function animateCamera(target, pos, zoom) {
   const t0 = vp.controls.target.clone(), p0 = vp.camera.position.clone(), z0 = vp.camera.zoom; const start = performance.now();
-  if (camAnim) vp.onFrame.delete(camAnim);
+  stopCamera(); target = target.clone(); pos = pos.clone(); camEnds = [t0, p0, target, pos];
   camAnim = () => {
     const k = Math.min(1, (performance.now() - start) / 380); const e = 1 - Math.pow(1 - k, 3);
     vp.controls.target.lerpVectors(t0, target, e); vp.camera.position.lerpVectors(p0, pos, e);

@@ -1,21 +1,13 @@
 #!/usr/bin/env node
-// VIQCAD ↔ Claude bridge. No dependencies; Node 18+.
-//
-//   node bridge/claude-bridge.mjs          (the Mac app starts this for you)
-//
-// What it does, all on 127.0.0.1 only and behind a per-install token (~/.viqcad/bridge.json):
-//  1. Runs the Claude Code CLI (`claude`, signed in with your Claude subscription) in headless streaming mode, with every
-//     built-in tool turned off (no files, no shell, no web) and restricted mode on. Its only tools are the CAD tools.
-//  2. Serves those CAD tools as an MCP server at /mcp. Each tool call is passed to the open VIQCAD page, which does the
-//     work on the model (as an undoable step) and sends the result back.
-//  3. Relays the conversation to the page over Server-Sent Events (/events) and takes messages from it (/send).
-// The same /mcp endpoint can be added to Claude Desktop or Claude Code, so you can also build from there.
+// VIQCAD ↔ Codex. Listen only on loopback. The same MCP tools serve the
+// embedded chat and standalone Codex clients via the stdio adapter.
+import { status, models, startTurn, findCodex } from './codex.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn, execFile } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { TOOLS, SYSTEM_PROMPT } from './tools.mjs';
 
@@ -33,9 +25,12 @@ try {
   }
 } catch { /* keep going with a fresh folder */ }
 const CONF = path.join(CONF_DIR, 'bridge.json');
-const WORK = path.join(CONF_DIR, 'work'); // empty working folder for the CLI (it has no file tools anyway)
+const WORK = path.join(CONF_DIR, 'work');
 const PORT = Number(process.env.VIQCAD_BRIDGE_PORT || 5290);
-const MODELS = new Set(['sonnet', 'opus', 'haiku', 'fable']);
+const MODELS = models();
+const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+const setup = [findCodex() || 'codex', 'mcp', 'add', 'viqcad', '--', process.execPath, path.join(HERE, 'stdio.mjs')]
+  .map(word => /^[a-z-]+$/.test(word) ? word : quote(word)).join(' ');
 
 // ---------------------------------------------------------------------------------------------------------------------
 // config + token
@@ -51,40 +46,11 @@ const TOKEN = conf.token;
 const BASE = `http://127.0.0.1:${PORT}`;
 // a browser page opened from the project folder learns where the bridge is from this file (the app injects it instead)
 const PAGE_CONF = path.resolve(HERE, '..', 'bridge-config.js');
-try { if (fs.existsSync(path.resolve(HERE, '..', 'index.html'))) fs.writeFileSync(PAGE_CONF, `window.CLAUDE_BRIDGE = ${JSON.stringify({ url: BASE, token: TOKEN })};\n`); } catch { /* read-only (inside the app) */ }
+try { if (fs.existsSync(path.resolve(HERE, '..', 'index.html'))) fs.writeFileSync(PAGE_CONF, `window.CODEX_BRIDGE = ${JSON.stringify({ url: BASE, token: TOKEN })};\n`, { mode: 0o600 }); } catch { /* read-only (inside the app) */ }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// finding the Claude Code CLI
-// ---------------------------------------------------------------------------------------------------------------------
-function semverKey(v) { return v.split('.').map((n) => String(parseInt(n, 10) || 0).padStart(6, '0')).join('.'); }
-function findClaude() {
-  const cands = [];
-  if (process.env.CLAUDE_BIN) cands.push(process.env.CLAUDE_BIN);
-  for (const d of (process.env.PATH || '').split(':')) if (d) cands.push(path.join(d, 'claude'));
-  cands.push(path.join(HOME, '.local/bin/claude'), path.join(HOME, '.claude/local/claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude');
-  // the copy that ships inside the Claude desktop app
-  const desk = path.join(HOME, 'Library/Application Support/Claude/claude-code');
-  try {
-    for (const ver of fs.readdirSync(desk).sort((a, b) => semverKey(b).localeCompare(semverKey(a)))) {
-      for (const h of fs.readdirSync(path.join(desk, ver))) cands.push(path.join(desk, ver, h, 'claude.app/Contents/MacOS/claude'));
-    }
-  } catch { /* no desktop app */ }
-  for (const c of cands) { try { fs.accessSync(c, fs.constants.X_OK); if (fs.statSync(c).isFile()) return c; } catch { /* next */ } }
-  return null;
-}
-const run = (bin, args, timeout = 15000) => new Promise((res) => execFile(bin, args, { timeout, cwd: WORK, env: process.env }, (err, stdout, stderr) => res({ err, stdout: String(stdout), stderr: String(stderr) })));
-
-let cliInfo = null; // {path, version, loggedIn}
-async function refreshStatus() {
-  const bin = findClaude();
-  if (!bin) { cliInfo = { path: null, version: null, loggedIn: false }; return cliInfo; }
-  const v = await run(bin, ['--version']);
-  const a = await run(bin, ['auth', 'status']);
-  let loggedIn = false, method = null;
-  try { const j = JSON.parse(a.stdout); loggedIn = !!j.loggedIn; method = j.authMethod || null; } catch { loggedIn = /logged in/i.test(a.stdout) && !/not logged in/i.test(a.stdout); }
-  cliInfo = { path: bin, version: (v.stdout.match(/[\d.]+/) || [null])[0], loggedIn, method };
-  return cliInfo;
-}
+let cliInfo;
+async function refreshStatus() { return cliInfo = await status(WORK); }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // dictation: Whisper (whisper.cpp) on this Mac. Audio never leaves the machine.
@@ -157,13 +123,13 @@ function broadcast(obj) {
   for (const p of pages.values()) if (!p.passive) p.res.write(line);
 }
 const pending = new Map(); // call id -> {resolve, page, timer}
-function callPage(name, args) {
+function callPage(name, args, target = activePage) {
   return new Promise((resolve) => {
-    const page = activePage && pages.get(activePage);
-    if (!page) return resolve({ content: [{ type: 'text', text: 'VIQCAD is not open. Ask the user to open VIQCAD (the app or index.html), then try again.' }], isError: true });
+    const page = target && pages.get(target);
+    if (!page || page.passive) return resolve({ content: [{ type: 'text', text: 'VIQCAD is not open. Ask the user to open VIQCAD (the app or index.html), then try again.' }], isError: true });
     const id = crypto.randomUUID();
     const timer = setTimeout(() => { pending.delete(id); resolve({ content: [{ type: 'text', text: `The CAD did not answer the ${name} call in time.` }], isError: true }); }, name === 'ask_user' ? 30 * 60e3 : 120e3);
-    pending.set(id, { resolve, page: activePage, timer });
+    pending.set(id, { resolve, page: target, timer });
     page.res.write(`data: ${JSON.stringify({ type: 'tool_call', id, name, args })}\n\n`);
   });
 }
@@ -174,76 +140,42 @@ function dropPage(id) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// the Claude Code process
-// ---------------------------------------------------------------------------------------------------------------------
-const S = { proc: null, session: null, model: 'sonnet', busy: false, stderr: '', stopping: false };
-function mcpConfig() {
-  return JSON.stringify({ mcpServers: { cad: { type: 'http', url: `${BASE}/mcp`, headers: { Authorization: `Bearer ${TOKEN}` } } } });
-}
-async function startClaude() {
-  if (S.proc) return S.proc;
-  const info = cliInfo?.path ? cliInfo : await refreshStatus();
-  if (!info.path) throw new Error('Claude Code was not found on this Mac.');
-  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-    // no built-in tools, only the CAD's MCP server, and none of the user's own Claude Code setup (their hooks, plugins,
-    // skills and CLAUDE.md belong to their coding sessions, not to the CAD chat); sign-in is unaffected
-    '--restricted', '--tools', '', '--strict-mcp-config', '--mcp-config', mcpConfig(),
-    '--setting-sources', 'project', '--disable-slash-commands',
-    '--allowedTools', 'mcp__cad', '--permission-mode', 'dontAsk', '--model', S.model,
-    '--append-system-prompt', SYSTEM_PROMPT];
-  if (S.session) args.push('--resume', S.session);
-  const env = { ...process.env, MCP_TOOL_TIMEOUT: String(31 * 60e3), MCP_TIMEOUT: '30000', MAX_MCP_OUTPUT_TOKENS: '60000' };
-  const proc = spawn(info.path, args, { cwd: WORK, env, stdio: ['pipe', 'pipe', 'pipe'] });
-  S.proc = proc; S.stderr = '';
-  let buf = '';
-  proc.stdout.on('data', (d) => {
-    buf += d; let i;
-    while ((i = buf.indexOf('\n')) >= 0) {
-      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-      if (!line) continue;
-      let msg; try { msg = JSON.parse(line); } catch { continue; }
-      if (msg.type === 'system' && msg.subtype === 'init' && msg.session_id) S.session = msg.session_id;
-      if (msg.type === 'result') { S.busy = false; if (msg.session_id) S.session = msg.session_id; }
-      broadcast({ type: 'claude', msg });
-    }
-  });
-  proc.stderr.on('data', (d) => { S.stderr = (S.stderr + d).slice(-4000); });
-  proc.on('exit', (code, signal) => {
-    // a process that was already replaced (new chat, model change) must not touch the state of the new one
-    const current = S.proc === proc || S.proc === null;
-    if (S.proc === proc) S.proc = null;
-    const wasBusy = current && S.busy; if (current) S.busy = false;
-    const stopped = S.stopping; S.stopping = false;
-    if (current) broadcast({ type: 'exit', code, signal, wasBusy: wasBusy && !stopped, stopped, stderr: S.stderr.trim().split('\n').slice(-6).join('\n') });
-  });
-  proc.on('error', (e) => broadcast({ type: 'error', text: 'Could not start Claude Code: ' + e.message }));
-  proc.stdin.on('error', () => { /* process gone */ });
-  return proc;
-}
-function stopClaude() { if (S.proc) { const p = S.proc; S.proc = null; try { p.stdin.end(); } catch { /* */ } setTimeout(() => p.kill('SIGTERM'), 300); } }
+// One CLI process per turn. Only the matching turn can update the current thread.
+const S = { turn: null, session: null, get busy() { return !!this.turn; } };
 function interrupt() {
-  if (!S.proc) return;
-  const req = { type: 'control_request', request_id: 'int_' + Date.now(), request: { subtype: 'interrupt' } };
-  try { S.proc.stdin.write(JSON.stringify(req) + '\n'); } catch { /* */ }
-  // if the CLI does not stop soon, end the process; the conversation continues from its saved session next time
-  const p = S.proc; setTimeout(() => { if (S.busy && S.proc === p) { S.stopping = true; stopClaude(); } }, 4000);
+  if (!S.turn) return;
+  const turn = S.turn;
+  S.turn = null;
+  turn.stop?.();
+  broadcast({ type: 'done', stopped: true });
 }
-async function sendUser(text, images = []) {
-  const proc = await startClaude();
-  const content = [];
-  for (const im of images.slice(0, 4)) {
-    const m = /^data:(image\/(?:png|jpeg|webp|gif));base64,(.+)$/.exec(im || '');
-    if (m) content.push({ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } });
-  }
-  content.push({ type: 'text', text });
-  S.busy = true;
-  proc.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
+function sendUser({ text, images = [], model = 'default', page }) {
+  // Give the CLI a disposable key scoped to MCP and the originating window.
+  // Stop revokes it immediately, even if a process takes time to exit.
+  const turn = { token: crypto.randomBytes(24).toString('hex'), page };
+  S.turn = turn;
+  activePage = page;
+  try {
+    turn.stop = startTurn({
+      bin: cliInfo.path, cwd: WORK, url: BASE + '/mcp', token: turn.token, thread: S.session, model, text, images,
+      emit(event) {
+        if (S.turn !== turn) return;
+        if (event.type === 'thread') S.session = event.id;
+        else broadcast(event);
+      },
+      done(result) {
+        if (S.turn !== turn) return;
+        S.turn = null;
+        broadcast({ type: 'done', ...result });
+      },
+    });
+  } catch (err) { S.turn = null; throw err; }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // MCP (streamable HTTP, JSON responses)
 // ---------------------------------------------------------------------------------------------------------------------
-async function mcpHandle(msg) {
+async function mcpHandle(msg, turn) {
   const { id, method, params } = msg;
   const ok = (result) => ({ jsonrpc: '2.0', id, result });
   if (id === undefined || id === null) return null; // notification
@@ -256,7 +188,8 @@ async function mcpHandle(msg) {
     case 'tools/call': {
       const name = params?.name; const args = params?.arguments || {};
       if (!TOOLS.some((t) => t.name === name)) return { jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown tool ' + name } };
-      const r = await callPage(name, args);
+      if (turn && turn !== S.turn) return ok({ isError: true, content: [{ type: 'text', text: 'Turn ended.' }] });
+      const r = await callPage(name, args, turn?.page);
       return ok({ content: Array.isArray(r?.content) ? r.content : [{ type: 'text', text: String(r?.text ?? '') }], isError: !!r?.isError });
     }
     default: return { jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found: ' + method } };
@@ -300,7 +233,9 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('Access-Control-Allow-Headers', 'content-type, x-bridge-token, authorization, mcp-protocol-version, mcp-session-id');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
-  if (!eq(tokenOf(req, url), TOKEN)) return send(res, 401, { error: 'bad token' });
+  const key = tokenOf(req, url);
+  const turn = url.pathname === '/mcp' && S.turn && eq(key, S.turn.token) ? S.turn : null;
+  if (!turn && !eq(key, TOKEN)) return send(res, 401, { error: 'bad token' });
   try {
     // ---- MCP ----
     if (url.pathname === '/mcp') {
@@ -308,10 +243,10 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'DELETE') return send(res, 200, {});
       const msg = await body(req);
       if (Array.isArray(msg)) {
-        const out = (await Promise.all(msg.map(mcpHandle))).filter(Boolean);
+        const out = (await Promise.all(msg.map(item => mcpHandle(item, turn)))).filter(Boolean);
         return out.length ? send(res, 200, out) : send(res, 202);
       }
-      const out = await mcpHandle(msg);
+      const out = await mcpHandle(msg, turn);
       return out ? send(res, 200, out) : send(res, 202);
     }
     // ---- page link ----
@@ -323,14 +258,15 @@ const server = http.createServer(async (req, res) => {
       // passive (self-test) pages listen only: they never receive tool calls or another window's chat
       const passive = url.searchParams.get('passive') === '1';
       pages.set(id, { res, since: Date.now(), passive }); if (!passive) activePage = id;
-      const st = cliInfo || await refreshStatus();
-      dictation = findWhisper();
-      res.write(`data: ${JSON.stringify({ type: 'hello', cli: { found: !!st.path, version: st.version, loggedIn: st.loggedIn }, dictation: { ready: dictation.ready, reason: dictation.reason }, busy: S.busy, model: S.model, session: !!S.session, mcpUrl: `${BASE}/mcp`, token: TOKEN })}\n\n`);
       const ping = setInterval(() => res.write(': ping\n\n'), 15000);
-      req.on('close', () => { clearInterval(ping); if (pages.get(id)?.res === res) dropPage(id); });
+      res.on('close', () => { clearInterval(ping); if (pages.get(id)?.res === res) dropPage(id); });
+      const st = cliInfo || await refreshStatus();
+      if (res.destroyed) return;
+      dictation = findWhisper();
+      res.write(`data: ${JSON.stringify({ type: 'hello', cli: { found: !!st.path, version: st.version, loggedIn: st.loggedIn }, dictation: { ready: dictation.ready, reason: dictation.reason }, busy: S.busy, models: MODELS, session: !!S.session, setup })}\n\n`);
       return;
     }
-    if (url.pathname === '/status') { dictation = findWhisper(); return send(res, 200, { ...(await refreshStatus()), path: undefined, busy: S.busy, model: S.model, dictation: { ready: dictation.ready, reason: dictation.reason } }); }
+    if (url.pathname === '/status') { dictation = findWhisper(); return send(res, 200, { ...(await refreshStatus()), path: undefined, busy: S.busy, models: MODELS, dictation: { ready: dictation.ready, reason: dictation.reason } }); }
     if (url.pathname === '/transcribe' && req.method === 'POST') {
       // 16 kHz 16-bit mono WAV from the page: 25 MB is about 13 minutes
       const wav = await rawBody(req, 25e6);
@@ -341,12 +277,14 @@ const server = http.createServer(async (req, res) => {
     switch (url.pathname) {
       case '/send': {
         if (typeof b.text !== 'string' || !b.text.trim()) return send(res, 400, { error: 'empty message' });
-        if (b.page && pages.has(b.page)) activePage = b.page;
-        if (S.busy) return send(res, 409, { error: 'Claude is still working on the last message.' });
         const st = cliInfo?.loggedIn ? cliInfo : await refreshStatus();
-        if (!st.path) return send(res, 503, { error: 'Claude Code was not found on this Mac.' });
-        if (!st.loggedIn) return send(res, 503, { error: 'Claude Code is not signed in yet.' });
-        await sendUser(b.text, b.images || []);
+        if (!st.path) return send(res, 503, { error: 'Codex CLI was not found on this Mac.' });
+        if (!st.loggedIn) return send(res, 503, { error: 'Codex CLI is not signed in yet.' });
+        if (S.busy) return send(res, 409, { error: 'Codex is still working.' });
+        if (!pages.has(b.page) || pages.get(b.page).passive) return send(res, 409, { error: 'Reconnect the CAD window first.' });
+        if (!MODELS.some(m => m.id === (b.model === undefined ? 'default' : b.model)) || (b.images !== undefined && !Array.isArray(b.images)))
+          return send(res, 400, { error: 'Invalid model or images.' });
+        sendUser(b);
         return send(res, 200, { ok: true });
       }
       case '/tool_result': {
@@ -355,17 +293,12 @@ const server = http.createServer(async (req, res) => {
         return send(res, 200, { ok: true });
       }
       case '/interrupt': interrupt(); return send(res, 200, { ok: true });
-      case '/new': if (S.proc) S.stopping = true; stopClaude(); S.session = null; S.busy = false; return send(res, 200, { ok: true });
-      case '/model': {
-        if (!MODELS.has(b.model)) return send(res, 400, { error: 'unknown model' });
-        if (b.model !== S.model) { S.model = b.model; if (S.proc) S.stopping = true; stopClaude(); } // the next message resumes the same conversation on the new model
-        return send(res, 200, { ok: true, model: S.model });
-      }
+      case '/new': interrupt(); S.session = null; return send(res, 200, { ok: true });
       case '/login': {
         const st = await refreshStatus();
-        if (!st.path) return send(res, 503, { error: 'Claude Code was not found on this Mac.' });
+        if (!st.path) return send(res, 503, { error: 'Codex CLI was not found on this Mac.' });
         // sign-in happens in Terminal, with the user's own browser; nothing here sees their credentials
-        const cmd = `'${st.path.replace(/'/g, "'\\''")}' auth login --claudeai`;
+        const cmd = quote(st.path) + ' login';
         const as = cmd.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
         execFile('osascript', ['-e', 'tell application "Terminal" to activate', '-e', `tell application "Terminal" to do script "${as}"`], () => {});
         return send(res, 200, { ok: true });
@@ -383,8 +316,8 @@ server.on('error', (e) => {
 });
 server.listen(PORT, '127.0.0.1', async () => {
   const st = await refreshStatus();
-  console.log(`viqcad bridge on ${BASE}  ·  Claude Code: ${st.path ? `${st.version}, ${st.loggedIn ? 'signed in' : 'NOT signed in (run: claude auth login)'}` : 'not found'}  ·  dictation: ${dictation.ready ? path.basename(dictation.model) : dictation.reason}`);
+  console.log(`viqcad bridge on ${BASE}  ·  Codex CLI: ${st.path ? `${st.version}, ${st.loggedIn ? 'signed in' : 'NOT signed in (run: codex login)'}` : 'not found'}  ·  dictation: ${dictation.ready ? path.basename(dictation.model) : dictation.reason}`);
 });
-for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { stopClaude(); setTimeout(() => process.exit(0), 400); });
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { interrupt(); setTimeout(() => process.exit(0), 400); });
 // when started by the app, quit with it
-if (process.env.VIQCAD_PARENT_PID) setInterval(() => { try { process.kill(Number(process.env.VIQCAD_PARENT_PID), 0); } catch { stopClaude(); setTimeout(() => process.exit(0), 400); } }, 2000);
+if (process.env.VIQCAD_PARENT_PID) setInterval(() => { try { process.kill(Number(process.env.VIQCAD_PARENT_PID), 0); } catch { interrupt(); setTimeout(() => process.exit(0), 400); } }, 2000);

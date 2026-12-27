@@ -21,7 +21,7 @@ Get the newest **VIQCAD-x.y.z.zip** from this project's GitHub **Releases** page
 
 - **First open:** VIQCAD isn't signed with an Apple Developer ID, so macOS stops the first open. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway** next to VIQCAD. You only do this once.
 - **Updates:** VIQCAD checks GitHub once a day when it starts, and any time from **VIQCAD → Check for Updates…**. Nothing changes until you click **Update Now**. It then downloads the new version, checks it's really VIQCAD and the version promised, swaps it in and reopens. Your robots, modules and settings are kept.
-- **Claude:** the **Build with Claude** panel needs [Claude Code](https://claude.com/claude-code) and Node 18 or newer on your Mac.
+- **Codex** needs the [Codex CLI](https://developers.openai.com/codex/cli/) and Node.js 18 or newer on your Mac.
 
 ### Making a release (maintainers)
 
@@ -63,6 +63,13 @@ Gears, sprockets, pulleys, wheels, hubs, collars, spacers and washers go onto a 
 - **Snapping:** pins into beams, face-to-face beam stacking, shafts through gears and hubs, collars and washers on shafts, tires onto hubs, standoffs, and pneumatic parts onto beams by their mounting pegs and holes.
 - **Graphics:** lighting with soft shadows, ambient occlusion, floor reflections (View menu), a yellow selection outline and a view cube.
 - **Run motors** (Space): each Smart Motor gets a speed slider. Gears mesh at the right ratio and direction, chains drive sprockets, and linkages swing. Jams and stalls are explained in plain words.
+- **Code** (⌘E, or the Build / Code switch): write a VEX IQ Python program and watch the robot you built run it.
+  - **Blocks, Python and a flowchart** are three views of one program. Change one and the others follow; show any two side by side.
+  - **The robot is read from the CAD:** ports, motor names, which wheels are left and right, the gear ratio, how far one motor turn drives and which way sensors point. Change any of it under **Robot**.
+  - **Run** it on the Level Up field with the real gears, chains and arms moving. Pause, step line by line, click a line number to stop there, see variables, sensor values and the Brain screen, and run from ¼× to 4×.
+  - **Drive** it with the keyboard, the on-screen controller or a gamepad.
+  - **To the real robot:** Program → Copy the program for VEXcode, then paste it into a Python project in VEXcode IQ. Python projects saved by VEXcode (`.iqpython`) and `.py` files open too.
+  - **What it doesn't simulate:** bean bags slide when pushed but can't be picked up or scored, pneumatics and the Vision Sensor don't work in the simulator, and it can't send programs to the Brain itself. Check motor directions once on the real robot.
 - **Checks** (Run menu):
   - "Can it be built?": loose parts, parts only resting, parts held by one pin, shafts that can slide out.
   - Overlaps.
@@ -97,11 +104,11 @@ bash tools/make-app.sh          # → VIQCAD.app
 Self-test the built app (writes results and a window snapshot, then quits). `VIQCAD_PARTS_DIR` keeps test parts out of your real folder, and `VIQCAD_SELFTEST_IMPORT` imports a zip served from localhost first:
 `VIQCAD_SELFTEST=/tmp/selftest.json VIQCAD_PARTS_DIR=/tmp/parts ./VIQCAD.app/Contents/MacOS/VIQCAD`
 
-`src/` layout: `feat-claude.js` (Claude panel and tools), `viewport.js` (rendering), `snap.js` (connectors, snapping, collisions, connection graph), `interact.js` (mouse and keyboard), `ui.js` (panels and menus), `doc.js` (document, undo, autosave), `feat-*.js` (feature modules), `sim/` (the Level Up field code from the sim project). `window.cad` is a scripting API over all of it.
+`src/` layout: `feat-codex.js` (Codex panel and tools), `feat-code.js` and `code/` (Code mode: the Python reader and runner, blocks, flowchart, editor, robot setup and simulator), `viewport.js` (rendering), `snap.js` (connectors, snapping, collisions, connection graph), `interact.js` (mouse and keyboard), `ui.js` (panels and menus), `doc.js` (document, undo, autosave), `feat-*.js` (feature modules), `sim/` (the Level Up field code from the sim project). `window.cad` is a scripting API over all of it.
 
-## Building with Claude
+## Building with Codex
 
-Click **Claude** in the top bar. Claude (on your own Claude Pro or Max subscription) can build with you:
+Click **Codex** in the top bar. Codex can build with you:
 
 - It adds parts and plugs them together like you would: pins into holes, beams onto pins, gears onto shafts, tires onto hubs.
 - It moves, turns, recolours, groups and deletes parts, and can point at parts by selecting them.
@@ -111,21 +118,23 @@ Click **Claude** in the top bar. Claude (on your own Claude Pro or Max subscript
 
 **Dictation:** click the mic (or press ⌥Space), talk, then click again. Whisper writes it out in the message box in about a second, so you can check it before sending. Esc cancels. Whisper runs on this Mac (whisper.cpp with the large-v3-turbo model in `~/.viqcad/models/`), so your voice never leaves the computer. The first time, macOS asks to allow the microphone.
 
-Tick **Share my view** to send a picture of what you're looking at with your message. Pick Sonnet (quick), Opus (best), Fable or Haiku from the panel. **Stop** ends a reply early. **＋** starts a new conversation.
+Choose **Share my view** to include a picture with your next message. The model picker uses the local Codex model list when available. **Stop** ends the current turn. **＋** starts a new thread. The panel keeps a local transcript. Restarting the bridge begins a new Codex session.
 
-**First time:** press **Sign in…** in the panel. A Terminal window opens and your browser asks you to sign in to Claude; VIQCAD never sees your password. Then press **I've signed in**.
+The panel uses your existing Codex login. If prompted, click **Sign in…** to run `codex login` in Terminal, then **I've signed in**. For dictation, install `whisper-cpp` and put a Whisper model file (`ggml-*.bin`) in `~/.viqcad/models/`.
 
-**What you need:** Claude Code (it comes with the Claude desktop app) and Node.js 18 or newer. For dictation: `brew install whisper-cpp` and a Whisper model file (`ggml-*.bin`) in `~/.viqcad/models/`. The app starts everything itself. In a browser, start the bridge first from this folder:
+### Using VIQCAD from a separate Codex chat
+
+Keep the design open in VIQCAD. The panel's **⋯** menu shows a one-time setup command for the current installation. From a source checkout you can also run
 
 ```bash
-node bridge/claude-bridge.mjs
+codex mcp add viqcad -- "$(command -v node)" "$PWD/bridge/stdio.mjs"
+codex mcp get viqcad
 ```
 
-**Use it from Claude Desktop or Claude Code instead:** the **⋯** menu in the panel shows the command that adds VIQCAD's tools there. Keep VIQCAD open while you chat.
+Open a new Codex chat and try “Use VIQCAD to inspect the open robot and report any loose parts. Leave the design unchanged.” To disconnect this integration from standalone Codex, run `codex mcp remove viqcad`.
 
-**How it works:** `bridge/claude-bridge.mjs` runs on 127.0.0.1 only, behind a private key kept in `~/.viqcad/bridge.json`. It runs the Claude Code CLI in streaming mode:
+### Local bridge
 
-- with every built-in tool switched off (no files, no shell, no web) and none of your own Claude Code setup (hooks, plugins, skills);
-- with the CAD tools (`bridge/tools.mjs`) as its only MCP server.
+The Mac app starts `bridge/codex-bridge.mjs`. For browser use, run `node bridge/codex-bridge.mjs` before opening the page. The bridge listens on 127.0.0.1:5290 and authenticates with `~/.viqcad/bridge.json`. Keep that file and the generated `bridge-config.js` private. The log is in `~/.viqcad/bridge.log`.
 
-Each tool call goes to the open VIQCAD window, which does the work in `src/feat-claude.js`. The app's bridge log is `~/.viqcad/bridge.log`.
+The panel starts `codex exec --json` per turn and resumes the same thread. It ignores the user config, uses a read-only sandbox, disables shell and web search, and enables the VIQCAD MCP tools for the turn. Prompts, shared views and CAD tool results can be sent to your Codex model. The CLI may store session history. The standalone stdio adapter lists tools even before the app opens and forwards calls to the same authenticated /mcp endpoint. All CAD operations run in the active window through `src/feat-codex.js`.

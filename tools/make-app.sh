@@ -28,9 +28,9 @@ if [ "${VIQCAD_BUNDLE_PARTS:-0}" = 1 ]; then
   echo "note: this copy has VEX's part models in it; keep it to yourself" >&2
 fi
 [ -f "$W/index.html" ] || echo "warning: no index.html found in $SRC" >&2
-# the Claude bridge (Node script) — never the browser-mode bridge-config.js: the app passes the token itself
+# the Codex bridge (Node script) — never the browser-mode bridge-config.js: the app passes the token itself
 mkdir -p "$OUT/Contents/Resources/bridge"
-cp "$ROOT/bridge/claude-bridge.mjs" "$ROOT/bridge/tools.mjs" "$OUT/Contents/Resources/bridge/"
+cp "$ROOT/bridge/codex-bridge.mjs" "$ROOT/bridge/codex.mjs" "$ROOT/bridge/stdio.mjs" "$ROOT/bridge/tools.mjs" "$OUT/Contents/Resources/bridge/"
 rm -f "$W/bridge-config.js"
 
 cp "$NATIVE/Info.plist" "$OUT/Contents/Info.plist"

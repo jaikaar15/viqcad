@@ -3,7 +3,7 @@
 /ClaudeCAD.app/
 /dist/
 
-# Private: the browser-mode Claude bridge key for this Mac
+# Private: the browser-mode Codex bridge key for this Mac
 /bridge-config.js
 
 # The launch film: 11 GB of frames, renders and a copy of the robot sim. Kept on this Mac only.

@@ -44,7 +44,7 @@ function frameField() {
   vp.onFrame.add(step);
 }
 
-export async function setField(on, { frame = true } = {}) {
+export async function setField(on, { frame = true, save = true } = {}) {
   if (on) {
     let f;
     try { f = await ensureField(); } catch (e) { console.error(e); toast('Could not build the field: ' + e.message, 'error'); return; }
@@ -60,7 +60,7 @@ export async function setField(on, { frame = true } = {}) {
     if (gridWas !== null) { vp.settings.grid = gridWas; gridWas = null; }
     floorZ(false);
   }
-  try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (e) { /* private mode */ }
+  if (save) try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (e) { /* private mode */ }
   updateShadowBounds(); vp.needsRender = true;
 }
 let floorWas = null;

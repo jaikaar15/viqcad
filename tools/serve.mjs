@@ -4,7 +4,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.json': 'application/json', '.svg': 'image/svg+xml' };
 const port = +(process.argv.find((x) => x.startsWith('--port='))?.slice(7) || process.env.PORT || 5191);
 // --no-bridge: for test pages. Never serve the browser-mode bridge config, so a test page can't link to (and take tool
-// calls or settings from) the Claude bridge that the user's open VIQCAD is using.
+// calls or settings from) the Codex bridge that the user's open VIQCAD is using.
 const noBridge = process.argv.includes('--no-bridge');
 http.createServer((req, res) => {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname); if (p.endsWith('/')) p += 'index.html';

@@ -642,6 +642,7 @@ export function initInteraction() {
 
 let box = null; // box-select element
 function onDown(ev) {
+  if (app.mode === 'code') return; // Code mode (feat-code.js) has its own mouse and keys
   closeMenu();
   if (tc && tc.dragging) return;
   if (tc && tc.axis !== null && tc.object) return; // gizmo hovered
@@ -661,6 +662,7 @@ function onDown(ev) {
 
 let hoverRaf = 0;
 function onMove(ev) {
+  if (app.mode === 'code') return;
   optionDown = ev.altKey;
   if (ev.target !== vp.renderer.domElement && !down && !drag) return;
   if (app.mode === 'place') { if (ev.target === vp.renderer.domElement) queueMove(ev, updatePlacement); return; }
@@ -689,6 +691,7 @@ function onMove(ev) {
   }
 }
 function onUp(ev) {
+  if (app.mode === 'code') return;
   const d = down; down = null;
   vp.controls.enabled = true;
   if (!d) return;
@@ -735,6 +738,7 @@ function camAxes() {
 
 export const shortcuts = []; // filled by ui.js for help display
 function onKey(ev) {
+  if (app.mode === 'code') return;
   const t = ev.target;
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
   const k = ev.key; const mod = modKey(ev);

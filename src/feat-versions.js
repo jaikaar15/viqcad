@@ -51,7 +51,7 @@ function persist() {
 }
 export async function restoreVersion(id) {
   const v = doc.versions.find((x) => x.id === id); if (!v) return false;
-  checkpoint(`Restore “${v.name}”`);
+  checkpoint(`Restore “${v.name}”`, { all: true });
   load(JSON.parse(JSON.stringify(v.data)), { keepVersions: true });
   clearSelection(); await preload(); syncScene(); emit('load');
   toast(`Restored “${v.name}” — Undo brings back what you had`, 'ok', 3200);
@@ -165,7 +165,7 @@ export async function copyShareCode() {
 }
 export async function openCode(code) {
   const data = await decodeShare(code);
-  checkpoint('Open from code');
+  checkpoint('Open from code', { all: true });
   load(data, { keepVersions: true });
   clearSelection(); await preload(); syncScene(); emit('load');
   fitView(null);

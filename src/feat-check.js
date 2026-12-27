@@ -18,7 +18,7 @@ const TITLES = { build: 'Can it be built?', overlap: 'Overlapping parts', drop: 
 
 const S = { kind: null, panel: null, tinted: new Set(), marker: null, timer: 0, drop: null, result: null, activeRow: null };
 
-// Findings of a check as data (for the Claude tools); no panel, no tints.
+// Findings of a check as data (for the Codex tools); no panel, no tints.
 export function checkData(kind) {
   if (!doc.parts.size) return { summary: { level: 'info', text: 'Nothing to check yet: the model is empty.' }, rows: [] };
   const r = kind === 'build' ? checkBuild() : kind === 'overlap' ? checkOverlap() : kind === 'mass' ? checkMass() : null;

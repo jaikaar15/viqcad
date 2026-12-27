@@ -107,7 +107,10 @@ function buildTopbar() {
   const left = el('div', { class: 'tb-left' },
     el('div', { class: 'logo' }, el('span', { class: 'logo-mark' }), el('span', { class: 'logo-text' }, 'VIQCAD')),
     nameInp = el('input', { class: 'docname', value: doc.name, title: 'Robot name', onchange: (e) => { doc.name = e.target.value || 'Untitled robot'; emit('rename'); } }),
-    el('div', { class: 'menus' }, Object.keys(menus).map((m) => el('button', { class: 'menu-btn', onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu(menus[m](), r.left, r.bottom + 4); } }, m))));
+    el('div', { class: 'menus' }, Object.keys(menus).map((m) => el('button', { class: 'menu-btn', 'data-menu': m, onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu(menus[m](), r.left, r.bottom + 4); } }, m))));
+  const modeB = el('button', { class: 'seg on', title: 'Build the robot', onclick: () => { if (features.codeOpen()) features.code(); } }, 'Build'), modeC = el('button', { class: 'seg', title: 'Program the robot (' + kb('E') + ')', onclick: () => { if (!features.codeOpen()) features.code(); } }, 'Code');
+  window.addEventListener('cad-mode', () => { modeB.classList.toggle('on', !features.codeOpen()); modeC.classList.toggle('on', features.codeOpen()); });
+  left.append(el('div', { class: 'segs mode-segs' }, modeB, modeC));
   undoBtn = el('button', { class: 'icon-btn', title: 'Undo (' + kb('Z') + ')', onclick: doUndo, html: icon('undo') });
   redoBtn = el('button', { class: 'icon-btn', title: 'Redo', onclick: doRedo, html: icon('redo') });
   moveBtn = el('button', { class: 'seg', title: 'Move arrows (W)', onclick: () => setGizmoMode('translate') }, 'Move');
@@ -119,10 +122,10 @@ function buildTopbar() {
     [5, 15, 30, 45, 90].map((v) => el('option', { value: v, selected: v === app.settings.angle }, '⟳ ' + v + '°')));
   const mid = el('div', { class: 'tb-mid' }, undoBtn, redoBtn, el('div', { class: 'vsep' }), el('div', { class: 'segs' }, moveBtn, turnBtn), magnetBtn, stepSel, angleSel,
     el('div', { class: 'vsep' }),
-    el('button', { class: 'icon-btn', title: 'Duplicate (' + kb('D') + ')', onclick: duplicateSelection, html: icon('dup') }),
-    el('button', { class: 'icon-btn', title: 'Mirror copy', onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu([{ header: 'Mirror a copy across' }, { label: 'X (left ↔ right)', run: () => ops.mirrorSelection('x', true) }, { label: 'Y (front ↔ back)', run: () => ops.mirrorSelection('y', true) }, { label: 'Z (up ↔ down)', run: () => ops.mirrorSelection('z', true) }, '-', { header: 'Mirror in place' }, { label: 'X', run: () => ops.mirrorSelection('x', false) }, { label: 'Y', run: () => ops.mirrorSelection('y', false) }, { label: 'Z', run: () => ops.mirrorSelection('z', false) }], r.left, r.bottom + 4); }, html: icon('mirror') }),
-    el('button', { class: 'icon-btn', title: 'Turn 90° (R)', onclick: () => rotateSelection(new THREE.Vector3(0, 0, 1), 90), html: icon('rotate') }),
-    el('button', { class: 'icon-btn', title: 'Delete (⌫)', onclick: deleteSelection, html: icon('trash') }),
+    el('button', { class: 'icon-btn opt', title: 'Duplicate (' + kb('D') + ')', onclick: duplicateSelection, html: icon('dup') }),
+    el('button', { class: 'icon-btn opt', title: 'Mirror copy', onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu([{ header: 'Mirror a copy across' }, { label: 'X (left ↔ right)', run: () => ops.mirrorSelection('x', true) }, { label: 'Y (front ↔ back)', run: () => ops.mirrorSelection('y', true) }, { label: 'Z (up ↔ down)', run: () => ops.mirrorSelection('z', true) }, '-', { header: 'Mirror in place' }, { label: 'X', run: () => ops.mirrorSelection('x', false) }, { label: 'Y', run: () => ops.mirrorSelection('y', false) }, { label: 'Z', run: () => ops.mirrorSelection('z', false) }], r.left, r.bottom + 4); }, html: icon('mirror') }),
+    el('button', { class: 'icon-btn opt', title: 'Turn 90° (R)', onclick: () => rotateSelection(new THREE.Vector3(0, 0, 1), 90), html: icon('rotate') }),
+    el('button', { class: 'icon-btn opt', title: 'Delete (⌫)', onclick: deleteSelection, html: icon('trash') }),
     el('div', { class: 'vsep' }),
     el('button', { class: 'icon-btn', title: 'Run motors (Space)', onclick: () => features.run(), html: icon('play') }),
     el('button', { class: 'icon-btn', title: 'Take picture', onclick: () => features.picture(), html: icon('camera') }),
@@ -130,7 +133,7 @@ function buildTopbar() {
     el('button', { class: 'icon-btn', title: 'Competition field', onclick: () => features.toggleField(), html: icon('field') }));
   const right = el('div', { class: 'tb-right' },
     el('button', { class: 'icon-btn', title: 'Versions', onclick: () => features.versions(), html: icon('history') }),
-    el('button', { class: 'btn ai', title: 'Build with Claude', onclick: () => features.ai() }, el('span', { html: icon('spark') }), 'Claude'),
+    el('button', { class: 'btn ai', title: 'Build with Codex', onclick: () => features.ai() }, el('span', { html: icon('spark') }), 'Codex'),
     el('button', { class: 'btn primary', onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu([{ label: 'Save robot file (.iqcad)', run: files.saveFile }, { label: 'Export 3D model (.glb)', run: files.exportGLB }, { label: 'Export STL', run: files.exportSTL }, { label: 'Export LDraw (.ldr)', run: files.exportLDraw }, { label: 'Copy robot to clipboard', run: files.copyToClipboard }, '-', { label: 'Take picture…', run: () => features.picture() }, { label: 'Build instructions…', run: () => features.steps() }], r.right - 220, r.bottom + 4); } }, 'Share'));
   bar.append(left, mid, right);
 }
@@ -149,8 +152,10 @@ export const kb = (k) => (navigator.platform.includes('Mac') ? '⌘' : 'Ctrl+') 
 function globalKeys(ev) {
   const t = ev.target; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
   const k = ev.key; const mod = modKey(ev);
+  if (mod && k === 'e') { ev.preventDefault(); features.code(); return; }
   if (mod && k === 's') { ev.preventDefault(); files.saveFile(); }
   else if (mod && k === 'o') { ev.preventDefault(); files.openFile(); }
+  else if (app.mode === 'code') { if (!mod && k === '?') showShortcuts(); } // the rest are for building
   else if (mod && k === 'g') { ev.preventDefault(); ops.groupSelection(); }
   else if (!mod && k === ' ') { ev.preventDefault(); features.run(); }
   else if (!mod && (k === 'p' || k === 'P') && app.mode === 'idle') { features.picture(); }
@@ -166,7 +171,7 @@ function showShortcuts() {
     ['Move arrows / turn rings', 'W / E'], ['Nudge half a pitch', 'Arrow keys · Shift+↑↓ or PgUp/PgDn = up/down'], ['Quarter turn selection', 'R, X, Y, Z'],
     ['Select connected parts', 'Double-click'], ['Box select', 'Shift+drag on empty space'], ['Duplicate / copy / paste', kb('D') + ' / ' + kb('C') + ' / ' + kb('V')],
     ['Undo / redo', kb('Z') + ' / ' + kb('⇧Z')], ['Hide / isolate / show all', 'H / I / Shift+H'], ['Lock parts', 'L'], ['New module from selection', kb('G')],
-    ['Fit view / flat view', 'F (when not placing) / 5'], ['Orbit / pan / zoom', 'Left-drag / right-drag / scroll'], ['Run motors', 'Space'], ['Picture', 'P'], ['Add note', 'C'], ['Save / open', kb('S') + ' / ' + kb('O')], ['Search parts', '/'],
+    ['Fit view / flat view', 'F (when not placing) / 5'], ['Orbit / pan / zoom', 'Left-drag / right-drag / scroll'], ['Run motors', 'Space'], ['Build / Code', kb('E')], ['In Code: run or pause, stop', 'Space / ' + kb('↵')], ['Picture', 'P'], ['Add note', 'C'], ['Save / open', kb('S') + ' / ' + kb('O')], ['Search parts', '/'],
   ];
   modal('Keyboard shortcuts', el('table', { class: 'keys' }, rows.map(([a, b]) => el('tr', {}, el('td', {}, a), el('td', {}, el('kbd', {}, b))))), { width: 560 });
 }

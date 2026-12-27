@@ -35,7 +35,7 @@ function toggleRun() {
   play(!S.playing);
 }
 export function isRunOpen() { return S.open; }
-// Plain-text version of the Run panel (what every motor drives, ratios, jams), for the Claude tools. Leaves the panel
+// Plain-text version of the Run panel (what every motor drives, ratios, jams), for the Codex tools. Leaves the panel
 // as it was: opens it briefly when closed (without playing) and closes it again.
 export function motionReport() {
   const wasOpen = S.open;

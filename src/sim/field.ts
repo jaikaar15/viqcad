@@ -364,6 +364,8 @@ function buildParts(): Part[] {
 }
 
 const PARTS = buildParts();
+/** The solid pieces of the field (metres), for VIQCAD's Code mode: walls, goals, posts and rails. */
+export const FIELD_PARTS = PARTS;
 
 /** Overlay geometry for the strategy map, projected from the same arena as the simulation. */
 export const BARRIER_OUTLINES = PARTS.filter(part => /barrier-.*-(tube|base)$/.test(part.name)).map(part => {

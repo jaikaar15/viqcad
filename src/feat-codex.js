@@ -1,5 +1,5 @@
-// Claude co-designer: a chat panel plus the CAD tools Claude calls through the local bridge (bridge/claude-bridge.mjs).
-// The bridge runs the Claude Code CLI with the user's own Claude subscription and serves these tools to it over MCP; each
+// Codex co-designer: a chat panel plus the CAD tools Codex calls through the local bridge (bridge/codex-bridge.mjs).
+// The bridge runs the Codex CLI with the user's own Codex sign-in and serves these tools to it over MCP; each
 // tool call arrives here as an event, runs on the model (one undoable step per change) and its result goes back.
 import * as THREE from 'three';
 import { doc, checkpoint, addPart, removeParts, emit, undo, addFolder, isPartLocked } from './doc.js';
@@ -206,7 +206,7 @@ const tools = {
     const pick = pool[k];
     let color = null, folder = null;
     try { color = colorOf(a.color); folder = folderByName(a.folder); } catch (e) { return fail(e.message); }
-    checkpoint('Claude: add ' + byId.get(a.part_id).name);
+    checkpoint('Codex: add ' + byId.get(a.part_id).name);
     const p = addPart(a.part_id, pick.M, { color, folder });
     edited();
     const byPart = edgesByPart();
@@ -225,7 +225,7 @@ const tools = {
     if (hit.length && !a.allow_overlap) return fail(`That spot overlaps ${hit.map((u) => `${u} (${nameOf(doc.parts.get(u))})`).join(', ')}. Pick another position, or attach_part to connect it.`);
     let color = null, folder = null;
     try { color = colorOf(a.color); folder = folderByName(a.folder); } catch (e) { return fail(e.message); }
-    checkpoint('Claude: add ' + byId.get(a.part_id).name);
+    checkpoint('Codex: add ' + byId.get(a.part_id).name);
     const p = addPart(a.part_id, M, { color, folder });
     edited();
     return text({ added: p.uid, name: nameOf(p), ...pose(p), connected: connectionsOf(p.uid, edgesByPart()), overlaps: hit });
@@ -234,7 +234,7 @@ const tools = {
   move_parts({ uids, offset }) {
     const ps = uids.map(mustPart); mustUnlocked(ps);
     const T = new THREE.Matrix4().makeTranslation(...offset);
-    checkpoint('Claude: move');
+    checkpoint('Codex: move');
     for (const p of ps) p.m = T.clone().multiply(M4().fromArray(p.m)).toArray();
     edited();
     return text({ moved: uids.length, parts: ps.map((p) => ({ uid: p.uid, ...pose(p) })) });
@@ -254,7 +254,7 @@ const tools = {
       else { const b = new THREE.Box3(); for (const p of ps) { const pb = partBox(p); if (pb) b.union(pb); } pv = b.getCenter(new THREE.Vector3()); }
     }
     const R = new THREE.Matrix4().makeTranslation(pv.x, pv.y, pv.z).multiply(new THREE.Matrix4().makeRotationAxis(ax.normalize(), THREE.MathUtils.degToRad(degrees))).multiply(new THREE.Matrix4().makeTranslation(-pv.x, -pv.y, -pv.z));
-    checkpoint('Claude: turn');
+    checkpoint('Codex: turn');
     for (const p of ps) p.m = R.clone().multiply(M4().fromArray(p.m)).toArray();
     edited();
     return text({ turned: uids.length, degrees, axis: v3(ax), pivot: v3(pv), parts: ps.map((p) => ({ uid: p.uid, ...pose(p) })) });
@@ -262,19 +262,19 @@ const tools = {
 
   delete_parts({ uids }) {
     const ps = uids.map(mustPart); mustUnlocked(ps);
-    checkpoint('Claude: delete'); removeParts(uids); for (const u of uids) vp.selected.delete(u); edited();
+    checkpoint('Codex: delete'); removeParts(uids); for (const u of uids) vp.selected.delete(u); edited();
     return text({ deleted: uids });
   },
 
   set_color({ uids, color }) {
     const ps = uids.map(mustPart); let c; try { c = colorOf(color); } catch (e) { return fail(e.message); }
-    checkpoint('Claude: colour'); for (const p of ps) p.color = c; edited();
+    checkpoint('Codex: colour'); for (const p of ps) p.color = c; edited();
     return text({ recoloured: uids.length, color: COLOR_NAMES[c] || c });
   },
 
   group_parts({ uids, folder }) {
     const ps = uids.map(mustPart);
-    checkpoint('Claude: group'); const f = folderByName(folder); for (const p of ps) p.folder = f; edited();
+    checkpoint('Codex: group'); const f = folderByName(folder); for (const p of ps) p.folder = f; edited();
     return text({ folder, parts: uids.length });
   },
 
@@ -353,16 +353,16 @@ function touchedParts(name, a, r) {
 // bridge link
 // ---------------------------------------------------------------------------------------------------------------------
 const L = {
-  cfg: null, es: null, state: 'off', cli: null, busy: false, model: localStorage.getItem('viqcad.claude.model') || 'sonnet',
-  page: sessionStorage.getItem('viqcad.claude.page') || (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2)),
-  errors: 0, mcpUrl: null, token: null,
+  cfg: null, es: null, state: 'off', cli: null, busy: false, model: localStorage.getItem('viqcad.codex.model') || 'default',
+  page: sessionStorage.getItem('viqcad.codex.page') || (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2)),
+  errors: 0, setup: null, models: [],
 };
-sessionStorage.setItem('viqcad.claude.page', L.page);
+sessionStorage.setItem('viqcad.codex.page', L.page);
 
 function connect() {
-  L.cfg = window.CLAUDE_BRIDGE || null;
+  L.cfg = window.CODEX_BRIDGE || null;
   if (!L.cfg || !L.cfg.url) { setState('nobridge'); return; }
-  // a self-test window must never take tool calls from a Claude session running in another window
+  // a self-test window must never take tool calls from a Codex session running in another window
   if (window.VIQCAD_SELFTEST === 'nobridge') { setState('offline'); L.selftestSkipped = true; return; }
   if (L.es) L.es.close();
   setState('connecting');
@@ -381,12 +381,11 @@ async function post(path, bodyObj) {
 async function onEvent(m) {
   switch (m.type) {
     case 'hello':
-      L.errors = 0; L.cli = m.cli; L.busy = m.busy; L.mcpUrl = m.mcpUrl; L.token = m.token; L.dictation = m.dictation || null; Mic.render();
+      L.errors = 0; L.cli = m.cli; L.busy = m.busy; L.setup = m.setup; L.models = m.models || []; updateModels(); L.dictation = m.dictation || null; Mic.render();
       setState(!m.cli.found ? 'nocli' : !m.cli.loggedIn ? 'login' : 'ready');
-      if (m.model !== L.model) post('/model', { model: L.model }).catch(() => {});
       break;
     case 'tool_call': {
-      // whatever happens in the UI, a result always goes back, so Claude is never left waiting
+      // whatever happens in the UI, a result always goes back, so Codex is never left waiting
       const fn = tools[m.name]; const args = m.args || {};
       let chip = null; try { chip = UI.chip(describeStart(m.name, args)); } catch (e) { console.warn(e); }
       let result;
@@ -395,15 +394,14 @@ async function onEvent(m) {
       post('/tool_result', { id: m.id, result }).catch((e) => console.warn('tool result not delivered', e));
       break;
     }
-    case 'claude': UI.claude(m.msg); break;
-    case 'exit': {
-      const wasWorking = L.busy;
-      UI.cancelAsks();
-      if (m.wasBusy) UI.error('Claude stopped unexpectedly' + (m.stderr ? ': ' + m.stderr : '.'));
-      else { UI.closeText(); UI.endTurn(); if (m.stopped && wasWorking) UI.note('Stopped.'); }
-      setBusy(false);
+    case 'message': UI.appendText(m.text); UI.closeText(); break;
+    case 'done':
+      UI.cancelAsks(); UI.endTurn(); setBusy(false);
+      if (m.error) {
+        if (/not logged in|sign in|unauthorized|expired token/i.test(m.error)) setState('login');
+        UI.error(m.error);
+      } else if (m.stopped) UI.note('Stopped.');
       break;
-    }
     case 'error': UI.error(m.text); setBusy(false); break;
   }
 }
@@ -425,7 +423,7 @@ async function sendMessage(textIn, { withView } = {}) {
   }
   UI.user(t, images.length > 0);
   setBusy(true); UI.startTurn();
-  try { await post('/send', { text: full, images, page: L.page }); }
+  try { await post('/send', { text: full, images, page: L.page, model: L.model }); }
   catch (e) { UI.error(e.message); setBusy(false); if (/signed in/i.test(e.message)) setState('login'); }
 }
 
@@ -440,9 +438,9 @@ function askUser(question, options) {
 // ---------------------------------------------------------------------------------------------------------------------
 // panel UI
 // ---------------------------------------------------------------------------------------------------------------------
-const HIST_KEY = 'viqcad.claude.chat.v1';
+const HIST_KEY = 'viqcad.codex.chat.v1';
 const UI = {
-  root: null, log: null, composer: null, input: null, cur: null, curText: '', streamed: new Set(), msgId: null, hist: [], histLoaded: false,
+  root: null, log: null, composer: null, input: null, cur: null, curText: '', hist: [], histLoaded: false,
   render() {
     if (!this.root) return;
     const st = this.root.querySelector('.cl-state');
@@ -450,19 +448,19 @@ const UI = {
     const B = (label, run, primary) => el('button', { class: 'btn small' + (primary ? ' primary' : ''), onclick: run }, label);
     const msg = {
       nobridge: window.__isNativeApp
-        ? [{ node: 'VIQCAD needs Node.js (version 18 or newer) to talk to Claude. Install it from nodejs.org, then quit and reopen VIQCAD.',
-          missing: 'This copy of VIQCAD is missing its Claude bridge. Rebuild the app with tools/make-app.sh.',
-          token: 'Could not create the Claude connection key in ~/.viqcad. Check that folder can be written, then reopen VIQCAD.',
-          start: 'Could not start the Claude bridge. See ~/.viqcad/bridge.log, then reopen VIQCAD.' }[window.CLAUDE_BRIDGE_PROBLEM] || 'Claude is not connected. Quit and reopen VIQCAD.']
-        : [`Claude isn't connected. Start the bridge in Terminal from the VIQCAD folder (needs Node 18 or newer), then press Try again:`, el('code', { class: 'cl-cmd' }, 'node bridge/claude-bridge.mjs'), B('Try again', () => { reloadBridgeConfig(); }, true)],
-      connecting: ['Connecting to Claude…'],
+        ? [{ node: 'VIQCAD needs Node.js (version 18 or newer) to talk to Codex. Install it from nodejs.org, then quit and reopen VIQCAD.',
+          missing: 'This copy of VIQCAD is missing its Codex bridge. Rebuild the app with tools/make-app.sh.',
+          token: 'Could not create the Codex connection key in ~/.viqcad. Check that folder can be written, then reopen VIQCAD.',
+          start: 'Could not start the Codex bridge. See ~/.viqcad/bridge.log, then reopen VIQCAD.' }[window.CODEX_BRIDGE_PROBLEM] || 'Codex is not connected. Quit and reopen VIQCAD.']
+        : [`Codex isn't connected. Start the bridge in Terminal from the VIQCAD folder (needs Node 18 or newer), then press Try again:`, el('code', { class: 'cl-cmd' }, 'node bridge/codex-bridge.mjs'), B('Try again', () => { reloadBridgeConfig(); }, true)],
+      connecting: ['Connecting to Codex…'],
       offline: window.__isNativeApp
-        ? ["Can't reach the Claude bridge. It may still be starting.", B('Try again', connect, true)]
-        : ["Can't reach the Claude bridge. Start it in Terminal from the VIQCAD folder:", el('code', { class: 'cl-cmd' }, 'node bridge/claude-bridge.mjs'), B('Try again', () => { reloadBridgeConfig(); }, true)],
-      nocli: ['Claude Code was not found on this Mac. Install the Claude desktop app or Claude Code, then try again.', B('Try again', () => post('/recheck').then(connect).catch((e) => toast(e.message, 'error')), true)],
-      login: ['Sign in once with your Claude subscription (Pro or Max). A Terminal window opens and your browser asks you to sign in; nothing here sees your password.',
+        ? ["Can't reach the Codex bridge. It may still be starting.", B('Try again', connect, true)]
+        : ["Can't reach the Codex bridge. Start it in Terminal from the VIQCAD folder:", el('code', { class: 'cl-cmd' }, 'node bridge/codex-bridge.mjs'), B('Try again', () => { reloadBridgeConfig(); }, true)],
+      nocli: ['Codex CLI was not found on this Mac. Install the Codex CLI, then try again.', B('Try again', () => post('/recheck').then(connect).catch((e) => toast(e.message, 'error')), true)],
+      login: ['Sign in to Codex with ChatGPT. A Terminal window opens and your browser asks you to sign in; nothing here sees your password.',
         B('Sign in…', () => post('/login').catch((e) => toast(e.message, 'error')), true),
-        B("I've signed in", () => post('/recheck').then((s) => { if (s.loggedIn) { setState('ready'); toast('Claude is ready', 'info'); } else toast('Not signed in yet', 'warn'); }).catch((e) => toast(e.message, 'error')))],
+        B("I've signed in", () => post('/recheck').then((s) => { if (s.loggedIn) { setState('ready'); toast('Codex is ready', 'info'); } else toast('Not signed in yet', 'warn'); }).catch((e) => toast(e.message, 'error')))],
       ready: null,
     }[L.state];
     st.hidden = !msg;
@@ -473,7 +471,7 @@ const UI = {
     if (!this.root) return;
     const ready = L.state === 'ready';
     this.input.disabled = !ready;
-    this.input.placeholder = ready ? (L.busy ? 'Claude is working…' : 'Ask Claude to build or change something…') : 'Connect Claude first';
+    this.input.placeholder = ready ? (L.busy ? 'Codex is working…' : 'Ask Codex to build or change something…') : 'Connect Codex first';
     this.sendBtn.textContent = L.busy ? 'Stop' : 'Send';
     this.sendBtn.classList.toggle('stop', L.busy);
     this.sendBtn.disabled = !ready;
@@ -491,16 +489,16 @@ const UI = {
   },
   user(t, withView) { this.add(el('div', { class: 'cl-msg user' }, t, withView ? el('div', { class: 'cl-sub' }, '📷 with your current view') : null), { r: 'user', t }); },
   startTurn() { this.cur = null; this.curText = ''; this.dots = this.add(el('div', { class: 'cl-dots' }, el('i'), el('i'), el('i'))); },
-  endTurn() { this.dots?.remove(); this.dots = null; if (this.cur && this.curText) { this.hist.push({ r: 'claude', t: this.curText }); this.save(); } this.cur = null; this.curText = ''; },
+  endTurn() { this.dots?.remove(); this.dots = null; if (this.cur && this.curText) { this.hist.push({ r: 'codex', t: this.curText }); this.save(); } this.cur = null; this.curText = ''; },
   textBlock() {
-    if (!this.cur) { this.cur = el('div', { class: 'cl-msg claude' }); this.curText = ''; if (this.dots) this.log.insertBefore(this.cur, this.dots); else this.add(this.cur); }
+    if (!this.cur) { this.cur = el('div', { class: 'cl-msg codex' }); this.curText = ''; if (this.dots) this.log.insertBefore(this.cur, this.dots); else this.add(this.cur); }
     return this.cur;
   },
   appendText(t) {
     const b = this.textBlock(); this.curText += t;
     b.innerHTML = md(this.curText); this.scroll();
   },
-  closeText() { if (this.cur && this.curText) { this.hist.push({ r: 'claude', t: this.curText }); this.save(); } this.cur = null; this.curText = ''; },
+  closeText() { if (this.cur && this.curText) { this.hist.push({ r: 'codex', t: this.curText }); this.save(); } this.cur = null; this.curText = ''; },
   chip(label) {
     this.closeText();
     const c = el('div', { class: 'cl-chip run' }, el('span', { class: 'cl-ic' }), el('span', { class: 'cl-lab' }, label));
@@ -515,7 +513,7 @@ const UI = {
   },
   note(t) { this.add(el('div', { class: 'cl-note' }, t), { r: 'note', t }); },
   openAsks: new Set(),
-  cancelAsks() { for (const f of [...this.openAsks]) f(null, 'Cancelled — Claude stopped'); },
+  cancelAsks() { for (const f of [...this.openAsks]) f(null, 'Cancelled — Codex stopped'); },
   error(t) { this.closeText(); this.cancelAsks(); this.dots?.remove(); this.dots = null; this.add(el('div', { class: 'cl-msg err' }, t), { r: 'err', t }); },
   ask(question, options, resolve) {
     this.closeText();
@@ -536,47 +534,12 @@ const UI = {
     if (this.dots) this.log.insertBefore(card, this.dots); else this.add(card);
     this.scroll(); setTimeout(() => inp.focus(), 50);
   },
-  claude(msg) {
-    if (msg.type === 'stream_event') {
-      const e = msg.event || {};
-      if (e.type === 'message_start') { this.msgId = e.message?.id; if (this.msgId) this.streamed.add(this.msgId); }
-      else if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta') this.appendText(e.delta.text);
-      else if (e.type === 'content_block_stop') { /* keep the block open; a tool chip closes it */ }
-      return;
-    }
-    if (msg.type === 'assistant') {
-      // with partial messages on, the text has already streamed in; otherwise show it now
-      const id = msg.message?.id;
-      if (id && this.streamed.has(id)) return;
-      for (const b of msg.message?.content || []) if (b.type === 'text' && b.text) this.appendText(b.text);
-      return;
-    }
-    if (msg.type === 'system' && msg.subtype === 'init') {
-      const cad = (msg.mcp_servers || []).find((s) => s.name === 'cad');
-      if (cad && cad.status !== 'connected') this.error(`Claude could not reach the CAD tools (${cad.status}).`);
-      return;
-    }
-    if (msg.type === 'result') {
-      const shown = this.cur, shownText = this.curText;
-      const failed = msg.is_error || (msg.subtype && msg.subtype !== 'success');
-      const why = failed ? String(msg.result || (msg.errors || []).join('; ') || msg.subtype) : '';
-      if (failed && shown && shownText.trim() === why.trim()) {
-        // the CLI already sent this error as a message: show it once, as an error
-        shown.remove(); this.cur = null; this.curText = '';
-      }
-      this.closeText(); this.endTurn(); setBusy(false);
-      if (failed) {
-        if (/log ?in|sign ?in|auth/i.test(why)) setState('login');
-        if (!/interrupt|abort/i.test(why)) this.error(/not logged in/i.test(why) ? 'Claude Code is not signed in yet. Use “Sign in…” above.' : why);
-      }
-    }
-  },
   restore() {
     let h = []; try { h = JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); } catch { /* */ }
     this.hist = Array.isArray(h) ? h : []; this.histLoaded = true;
     for (const x of h) {
       if (x.r === 'user') this.log.append(el('div', { class: 'cl-msg user' }, x.t));
-      else if (x.r === 'claude') this.log.append(el('div', { class: 'cl-msg claude', html: md(x.t) }));
+      else if (x.r === 'codex') this.log.append(el('div', { class: 'cl-msg codex', html: md(x.t) }));
       else if (x.r === 'chip') this.log.append(el('div', { class: 'cl-chip' + (x.bad ? ' bad' : '') }, el('span', { class: 'cl-ic' }), el('span', { class: 'cl-lab' }, x.t)));
       else if (x.r === 'ask') this.log.append(el('div', { class: 'cl-ask answered' }, el('div', { class: 'cl-q' }, '❓ ' + x.t), el('div', { class: 'cl-sub' }, x.why || (x.a == null ? 'Skipped' : 'You answered: ' + x.a))));
       else if (x.r === 'note') this.log.append(el('div', { class: 'cl-note' }, x.t));
@@ -591,8 +554,8 @@ const UI = {
 function empty() {
   const ex = ['Build a 2-motor drivetrain with four 200 mm wheels', 'Add a claw on the front that a motor opens and closes', 'Check if my robot can be built and fix what is loose', 'What gear ratio does my arm have?'];
   return el('div', { class: 'cl-empty' },
-    el('div', { class: 'cl-hello' }, 'Build with Claude'),
-    el('div', { class: 'cl-sub' }, 'Claude can add and connect parts, run the checks, look at the model and ask you questions. Every change is one undo step.'),
+    el('div', { class: 'cl-hello' }, 'Build with Codex'),
+    el('div', { class: 'cl-sub' }, 'Codex can add and connect parts, run the checks, look at the model and ask you questions. Every change is one undo step.'),
     ...ex.map((t) => el('button', { class: 'cl-ex', onclick: () => { UI.input.value = t; UI.input.focus(); } }, t)));
 }
 
@@ -624,7 +587,7 @@ const Mic = {
   available() { return L.state === 'ready' && !!L.dictation?.ready; },
   render() {
     const b = this.btn; if (!b) return;
-    const why = L.state !== 'ready' ? 'Connect Claude first' : !L.dictation ? 'Dictation needs a newer bridge: reopen VIQCAD' : !L.dictation.ready ? 'Dictation is off: ' + L.dictation.reason : null;
+    const why = L.state !== 'ready' ? 'Connect Codex first' : !L.dictation ? 'Dictation needs a newer bridge: reopen VIQCAD' : !L.dictation.ready ? 'Dictation is off: ' + L.dictation.reason : null;
     b.classList.toggle('rec', this.state === 'rec'); b.classList.toggle('work', this.state === 'work');
     b.classList.toggle('off', !!why && this.state === 'idle');
     b.title = this.state === 'rec' ? 'Stop and type it out (⌥Space) · Esc cancels' : this.state === 'work' ? 'Writing it out…' : why || 'Dictate (⌥Space)';
@@ -726,9 +689,17 @@ function reloadBridgeConfig() {
   document.head.append(s);
 }
 
+function updateModels() {
+  const choices = L.models.length ? L.models : [{ id: 'default', label: 'Codex default' }];
+  if (L.models.length && !choices.some(m => m.id === L.model)) L.model = 'default';
+  UI.model?.replaceChildren(...choices.map(m => el('option', { value: m.id, selected: m.id === L.model }, m.label)));
+}
+
 function buildPanel() {
-  const model = el('select', { class: 'inp cl-model', title: 'Model', onchange: (e) => { L.model = e.target.value; localStorage.setItem('viqcad.claude.model', L.model); if (L.state === 'ready') post('/model', { model: L.model }).then(() => toast('Next message uses ' + e.target.selectedOptions[0].textContent, 'info')).catch((er) => toast(er.message, 'error')); } },
-    ...[['sonnet', 'Sonnet — quick'], ['opus', 'Opus — best'], ['fable', 'Fable'], ['haiku', 'Haiku — fastest']].map(([v, n]) => el('option', { value: v, selected: v === L.model }, n)));
+  const model = UI.model = el('select', { class: 'inp cl-model', title: 'Model for the next message', onchange: (e) => {
+    L.model = e.target.value; localStorage.setItem('viqcad.codex.model', L.model);
+  } });
+  updateModels();
   const view = el('input', { type: 'checkbox', id: 'cl-view' });
   UI.input = el('textarea', { class: 'inp cl-input', rows: 3, onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!L.busy) go(); } }, onkeyup: (e) => e.stopPropagation() });
   const go = () => { if (L.busy) { post('/interrupt').catch(() => {}); return; } const t = UI.input.value; if (!t.trim()) return; UI.input.value = ''; sendMessage(t, { withView: view.checked }); };
@@ -737,14 +708,14 @@ function buildPanel() {
   UI.log = el('div', { class: 'cl-log' });
   const more = el('button', { class: 'icon-btn', title: 'More', onclick: (e) => {
     const box = el('div', {},
-      el('p', {}, 'Use these same CAD tools from Claude Desktop or Claude Code (while VIQCAD is open). In Terminal:'),
-      el('code', { class: 'cl-cmd sel' }, `claude mcp add --transport http viqcad ${L.mcpUrl || 'http://127.0.0.1:5290/mcp'} --header "Authorization: Bearer ${L.token || L.cfg?.token || '…'}"`),
-      el('p', { class: 'muted' }, 'That token only works on this Mac. Keep it to yourself.'));
-    import('./ui-core.js').then(({ modal }) => modal('Use from Claude Desktop or Claude Code', box, { width: 620, actions: [{ label: 'Close', primary: true }] }));
+      el('p', {}, 'Keep VIQCAD open to use its tools in a Codex chat. To register this app once, run the following command in Terminal.'),
+      el('code', { class: 'cl-cmd sel' }, L.setup || 'Connect to the VIQCAD bridge first.'),
+      el('p', { class: 'muted' }, 'Start a new Codex chat and ask it to inspect the open robot using VIQCAD. The adapter reads your private key locally.'));
+    import('./ui-core.js').then(({ modal }) => modal('Connect Codex to VIQCAD', box, { width: 620, actions: [{ label: 'Close', primary: true }] }));
   } }, '⋯');
   UI.root = el('div', { class: 'cl-panel' },
-    el('div', { class: 'cl-head' }, el('span', { class: 'cl-title' }, '✦ Claude'), model,
-      el('button', { class: 'icon-btn', title: 'New conversation', onclick: () => { if (L.busy) return; UI.clear(); post('/new').catch(() => {}); } }, '＋'), more,
+    el('div', { class: 'cl-head' }, el('span', { class: 'cl-title' }, '✦ Codex'), model,
+      el('button', { class: 'icon-btn', title: 'New conversation', onclick: () => { if (L.busy) return; post('/new').then(() => UI.clear()).catch(e => UI.error(e.message)); } }, '＋'), more,
       el('button', { class: 'icon-btn', title: 'Close', onclick: closePanel }, '✕')),
     el('div', { class: 'cl-state', hidden: true }),
     UI.log,
@@ -761,11 +732,11 @@ function buildPanel() {
 }
 function openPanel() {
   if (!UI.root) buildPanel();
-  UI.root.classList.add('open'); document.body.classList.add('claude-open');
+  UI.root.classList.add('open'); document.body.classList.add('codex-open');
   if (L.state === 'off' || L.state === 'offline' || L.state === 'nobridge') connect();
   setTimeout(() => UI.input?.focus(), 80);
 }
-function closePanel() { Mic.cancel(); UI.root?.classList.remove('open'); document.body.classList.remove('claude-open'); }
+function closePanel() { Mic.cancel(); UI.root?.classList.remove('open'); document.body.classList.remove('codex-open'); }
 function togglePanel() { if (UI.root?.classList.contains('open')) closePanel(); else openPanel(); }
 
 function injectStyles() {
@@ -774,7 +745,7 @@ function injectStyles() {
 .cl-panel.open { display: flex; }
 .cl-head { display: flex; align-items: center; gap: 6px; padding: 8px 8px 8px 14px; border-bottom: 1px solid var(--line); }
 .cl-title { font-weight: 700; color: var(--accent); margin-right: auto; }
-.cl-model { height: 28px; padding: 2px 6px; font-size: 12px; }
+.cl-model { max-width: 155px; height: 28px; padding: 2px 6px; font-size: 12px; }
 .cl-state { padding: 12px 14px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; background: #1b1d22; color: var(--text); line-height: 1.45; }
 .cl-state[hidden] { display: none; }
 .cl-state .btn { align-self: flex-start; }
@@ -784,7 +755,7 @@ function injectStyles() {
 .cl-msg p { margin: 0 0 6px; } .cl-msg p:last-child { margin-bottom: 0; } .cl-msg ul { margin: 2px 0 6px; padding-left: 18px; }
 .cl-msg code { font: 12px ui-monospace, Menlo, monospace; background: #0e0f12; padding: 1px 4px; border-radius: 4px; }
 .cl-msg.user { align-self: flex-end; background: #2b2410; border: 1px solid #5a4a12; white-space: pre-wrap; }
-.cl-msg.claude { align-self: flex-start; background: var(--panel2); border: 1px solid var(--line2); }
+.cl-msg.codex { align-self: flex-start; background: var(--panel2); border: 1px solid var(--line2); }
 .cl-msg.err { align-self: stretch; background: #2a1416; border: 1px solid #5a2328; color: #ffb3b3; white-space: pre-wrap; }
 .cl-note { align-self: center; color: var(--muted); font-size: 11.5px; }
 .cl-sub { color: var(--muted); font-size: 11.5px; margin-top: 4px; }
@@ -826,7 +797,7 @@ function injectStyles() {
 export function init() {
   injectStyles();
   features.ai = togglePanel;
-  // link up with the bridge right away (when there is one), so the tools also work from Claude Desktop / Claude Code
-  if (window.CLAUDE_BRIDGE) setTimeout(connect, 300);
-  window.cadClaude = { open: openPanel, close: closePanel, tools, state: () => ({ ...L, es: undefined, cfg: undefined }), connect };
+  // link up with the bridge right away (when there is one), so the tools also work from Codex Desktop / Codex CLI
+  if (window.CODEX_BRIDGE) setTimeout(connect, 300);
+  window.cadCodex = { open: openPanel, close: closePanel, tools, state: () => ({ ...L, es: undefined, cfg: undefined }), connect };
 }

@@ -42,7 +42,7 @@ echo "== building VIQCAD.app"
 VIQCAD_BUNDLE_PARTS=0 APP_OUT="$OUTDIR" bash tools/make-app.sh
 APP="$OUTDIR/VIQCAD.app"
 
-# checks: the version and repository are baked in, the signature holds, and no private Claude key went in
+# checks: the version and repository are baked in, the signature holds, and no private Codex key went in
 [ "$($PB -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$VERSION" ]
 [ "$($PB -c 'Print :VIQCADUpdateRepo' "$APP/Contents/Info.plist")" = "$REPO" ]
 codesign --verify --deep --strict "$APP"

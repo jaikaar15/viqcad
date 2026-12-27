@@ -10,18 +10,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     var downloadDests: [ObjectIdentifier: URL] = [:]
     var bridge: Process?
 
-    // MARK: Claude bridge — bridge/claude-bridge.mjs (bundled in Resources) runs on Node and talks to the Claude Code CLI.
+    // MARK: Codex bridge — bridge/codex-bridge.mjs (bundled in Resources) runs on Node and talks to the Codex CLI.
     // Returns the JS that tells the page where the bridge is (or why there is none).
     func startBridge() -> String {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
-        let script = Bundle.main.resourceURL!.appendingPathComponent("bridge/claude-bridge.mjs")
-        guard fm.fileExists(atPath: script.path) else { return "window.CLAUDE_BRIDGE_PROBLEM='missing';" }
+        let script = Bundle.main.resourceURL!.appendingPathComponent("bridge/codex-bridge.mjs")
+        guard fm.fileExists(atPath: script.path) else { return "window.CODEX_BRIDGE_PROBLEM='missing';" }
         // Node: PATH, then the usual install places (newest first)
         var cands: [String] = []
         let envPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
         for d in envPath.split(separator: ":") { cands.append(String(d) + "/node") }
-        cands += ["/opt/homebrew/bin/node", "/usr/local/bin/node"]
+        cands += ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/Applications/ChatGPT.app/Contents/Resources/node"]
         for base in [home.appendingPathComponent(".local"), home.appendingPathComponent(".nvm/versions/node"), home.appendingPathComponent(".volta/tools/image/node")] {
             if let items = try? fm.contentsOfDirectory(atPath: base.path) {
                 for it in items.sorted(by: { $0.compare($1, options: .numeric) == .orderedDescending }) where it.hasPrefix("node") || it.hasPrefix("v") || it.first?.isNumber == true {
@@ -29,7 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
                 }
             }
         }
-        guard let node = cands.first(where: { fm.isExecutableFile(atPath: $0) }) else { return "window.CLAUDE_BRIDGE_PROBLEM='node';" }
+        guard let node = cands.first(where: { fm.isExecutableFile(atPath: $0) }) else { return "window.CODEX_BRIDGE_PROBLEM='node';" }
         // the shared token (the bridge reads the same file; created here first so the page can be told it now)
         let dir = home.appendingPathComponent(".viqcad")
         // the app used to be called ClaudeCAD: copy its key and Whisper models over once (APFS clones the files, so no
@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
            t.count >= 32, t.allSatisfy({ "0123456789abcdef".contains($0) }) { token = t }
         if token.isEmpty {
             var bytes = [UInt8](repeating: 0, count: 24)
-            guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return "window.CLAUDE_BRIDGE_PROBLEM='token';" }
+            guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { return "window.CODEX_BRIDGE_PROBLEM='token';" }
             token = bytes.map { String(format: "%02x", $0) }.joined()
             let body = "{\n  \"token\": \"\(token)\"\n}\n"
             fm.createFile(atPath: conf.path, contents: body.data(using: .utf8), attributes: [.posixPermissions: 0o600])
@@ -66,15 +66,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         let log = dir.appendingPathComponent("bridge.log")
         fm.createFile(atPath: log.path, contents: nil)
         if let h = try? FileHandle(forWritingTo: log) { p.standardOutput = h; p.standardError = h }
-        do { try p.run(); bridge = p } catch { return "window.CLAUDE_BRIDGE_PROBLEM='start';" }
-        return "window.CLAUDE_BRIDGE={url:'http://127.0.0.1:5290',token:'\(token)'};"
+        do { try p.run(); bridge = p } catch { return "window.CODEX_BRIDGE_PROBLEM='start';" }
+        return "window.CODEX_BRIDGE={url:'http://127.0.0.1:5290',token:'\(token)'};"
     }
     func applicationWillTerminate(_ notification: Notification) { bridge?.terminate() }
 
     let partStore = PartStore()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // developer test of the updater: no window and no Claude bridge, just one check-and-install (see Updater.swift)
+        // developer test of the updater: no window and no Codex bridge, just one check-and-install (see Updater.swift)
         if Updater.shared.autotestOut != nil { Updater.shared.check(userInitiated: true); return }
         buildMenu()
         let bg = NSColor(srgbRed: 0x0e/255.0, green: 0x0f/255.0, blue: 0x11/255.0, alpha: 1)
@@ -95,7 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         ucc.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         // another copy of the app open means its bridge (maybe an older one, without passive links) owns the port: then a
         // self-test window starts no bridge of its own (that would also wipe the live one's log) and doesn't connect to
-        // Claude at all, so it can't take tool calls from a live session
+        // Codex at all, so it can't take tool calls from a live session
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "").filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
         let selftestAlone = selftestOut != nil && !others.isEmpty
         ucc.addUserScript(WKUserScript(source: selftestAlone ? "" : startBridge(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -323,10 +323,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
         const gl = cad.vp.renderer.getContext(); r.webgl = gl ? gl.getParameter(gl.VERSION) : null;
         r.features = Object.keys(window.cadFeatures || {}).length;
         await new Promise(res => setTimeout(res, 1500));
-        r.claude = window.VIQCAD_SELFTEST === 'nobridge' ? 'not tested (another copy of the app is open)' : (window.cadClaude ? window.cadClaude.state().state : 'no feature');
-        r.bridgeProblem = window.CLAUDE_BRIDGE_PROBLEM || null;
+        r.codex = window.VIQCAD_SELFTEST === 'nobridge' ? 'not tested (another copy of the app is open)' : (window.cadCodex ? window.cadCodex.state().state : 'no feature');
+        r.bridgeProblem = window.CODEX_BRIDGE_PROBLEM || null;
         r.micApi = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && isSecureContext;
-        r.dictation = window.cadClaude ? window.cadClaude.state().dictation : null;
+        r.dictation = window.cadCodex ? window.cadCodex.state().dictation : null;
         r.errors = window.__errs;
         return JSON.stringify(r);
         """

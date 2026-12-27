@@ -2,7 +2,7 @@
   "name": "viqcad",
   "version": "1.0.0",
   "private": true,
-  "description": "VIQCAD: a CAD app for VEX IQ robots, with Claude",
+  "description": "VIQCAD: a CAD app for VEX IQ robots, with Codex",
   "type": "module",
   "scripts": {
     "build": "node tools/build.mjs",
