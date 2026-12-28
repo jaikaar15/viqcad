@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Community library · VIQCAD</title>
+<link rel="stylesheet" href="home.css">
+</head>
+<body class="lib">
+<header class="top on-paper still">
+  <!--mark-->
+  <nav aria-label="Main">
+    <a href="library" aria-current="page">Library</a>
+    <a href="https://github.com/jaikaar15/viqcad/releases/latest" rel="noopener">Mac app</a>
+    <a class="go" href="build">Open the builder</a>
+  </nav>
+</header>
+<main class="paper">
+  <section class="lib-head">
+    <h1>Community library</h1>
+    <p>Mechanisms to open, take apart and learn from. Every one is a real model you can change in the builder.</p>
+  </section>
+  <form class="find" id="find" role="search">
+    <input type="search" id="q" placeholder="Search for a lift, a claw, a gearbox…" aria-label="Search the library" autocomplete="off" maxlength="40">
+    <label class="pick"><span>Kind</span><select id="cat"><option value="">Everything</option></select></label>
+    <label class="pick"><span>Sort by</span><select id="sort"><option value="new">Newest</option><option value="liked">Most liked</option><option value="opened">Most opened</option></select></label>
+  </form>
+  <p class="note" id="note" role="status" hidden></p>
+  <div class="grid" id="grid" aria-busy="true"></div>
+  <button class="more" id="more" type="button" hidden>Show more</button>
+  <section class="give">
+    <h2>Made something clever?</h2>
+    <p>Open it in the builder and choose <b>Share to the library</b> from the File menu. You don’t need an account, and your name isn’t asked for. Each model is looked at before it goes up.</p>
+    <p>Share one mechanism, not your whole competition robot. VEX expects each team to design its own.</p>
+  </section>
+  <footer>
+    <p>VIQCAD isn’t made or endorsed by VEX Robotics. VEX and VEX IQ are trademarks of Innovation First, Inc.</p>
+    <p><a href="https://github.com/jaikaar15/viqcad" rel="noopener">Source on GitHub</a></p>
+  </footer>
+</main>
+<dialog id="look" aria-labelledby="look-title"></dialog>
+<script src="library-page.js" defer></script>
+</body>
+</html>

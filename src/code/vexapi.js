@@ -1,7 +1,7 @@
 // The VEX IQ (2nd gen) Python commands: one table that says what each device can do (used for running, for the blocks,
 // for autocomplete and for hints), and the code that makes the simulated robot do it.
 import { PyError } from './python.js';
-import { Interp, Runner, Host, Native, Const, F, float, num, isNum, str, tuple, truthy, suggest } from './interp.js';
+import { Interp, Runner, Host, Native, Const, Func, F, float, num, isNum, str, tuple, truthy, suggest, toList } from './interp.js';
 import { MAX_W, DT } from './sim.js';
 
 // ---------------- constants ----------------
@@ -13,6 +13,8 @@ export const GROUPS = {
   fade: ['FadeType.SLOW', 'FadeType.FAST', 'FadeType.OFF'], led: ['LedStateType.ON', 'LedStateType.OFF'], size: ['NONE', 'SMALL', 'MEDIUM', 'LARGE'].map((s) => 'ObjectSizeType.' + s), gears: ['RATIO_1_1', 'RATIO_2_1', 'RATIO_3_1'].map((s) => 'GearSetting.' + s),
 };
 export const COLOR_HEX = { RED: '#e5342b', ORANGE: '#f28a1c', YELLOW: '#f5d020', GREEN: '#27b34a', CYAN: '#22c3e6', BLUE: '#2a6fe0', PURPLE: '#8a3fd1', WHITE: '#ffffff', BLACK: '#000000', VIOLET: '#7f3fe0', YELLOW_GREEN: '#a6d32a', YELLOW_ORANGE: '#f6ae1f', RED_ORANGE: '#ec5a24', RED_VIOLET: '#b8327e', BLUE_GREEN: '#159c96', BLUE_VIOLET: '#5145c9', TRANSPARENT: '#00000000' };
+/** A colour someone wrote as a number (0xff0000) or as text ("#ff0000"), or a colour's own. null when it isn't one. */
+const hexOf = (c) => (c instanceof Const ? c.hex || COLOR_HEX[c.name.replace('Color.', '')] || null : isNum(c) ? '#' + (num(c) & 0xffffff).toString(16).padStart(6, '0') : typeof c === 'string' && /^#([\da-f]{3}|[\da-f]{6})$/i.test(c) ? c.toLowerCase() : null);
 const HUE = { RED: 5, ORANGE: 30, YELLOW: 52, GREEN: 135, CYAN: 190, BLUE: 215, PURPLE: 275 };
 const C = {}; for (const [g, list] of Object.entries(GROUPS)) for (const n of list) { C[n] ||= new Const(n, n, { groups: [] }); C[n].groups.push(g); }
 C.NM = C['TorqueUnits.NM'];
@@ -92,19 +94,24 @@ export function params(sig) {
 const defVal = (d) => (d === 'None' ? null : d === 'True' ? true : d === 'False' ? false : d === '()' ? tuple([]) : d === '""' ? '' : d in C ? C[d] : Number(d));
 const NEED = { dir: 'FORWARD or REVERSE', turn: 'LEFT or RIGHT', vel: 'PERCENT or RPM', dist: 'MM or INCHES', angle: 'DEGREES or TURNS', time: 'SECONDS or MSEC', stop: 'BRAKE, COAST or HOLD', color: 'a colour like Color.RED', axis: 'XAXIS, YAXIS or ZAXIS', sound: 'a sound like SoundType.TADA' };
 function take(name, sig, args, kw) {
-  const ps = params(sig); const o = {}; const pos = ps.filter((p) => !p.star); const star = ps.find((p) => p.star);
+  const ps = params(sig); const o = Object.create(null); const pos = ps.filter((p) => !p.star); const star = ps.find((p) => p.star);
   if (star) o[star.name] = args; else { if (args.length > ps.length) throw new PyError('TypeError', ps.length ? `${name}() takes at most ${ps.length} value${ps.length > 1 ? 's' : ''} but got ${args.length}.` : `${name}() doesn't take any values.`); args.forEach((a, i) => (o[ps[i].name] = a)); }
   for (const k of Object.keys(kw || {})) { if (!pos.some((p) => p.name === k)) { const s = suggest(k, pos.map((p) => p.name)); throw new PyError('TypeError', `${name}() has no input called "${k}".` + (s ? ` Did you mean ${s}?` : '')); } if (k in o) throw new PyError('TypeError', `${name}() got "${k}" twice.`); o[k] = kw[k]; }
   for (const p of pos) {
     if (!(p.name in o)) { if (p.def === undefined) throw new PyError('TypeError', `${name}() needs ${NEED[p.type] ? NEED[p.type] + ' for ' : 'a value for '}"${p.name}".`); o[p.name] = defVal(p.def); continue; }
     const v = o[p.name]; if (v === null && p.def === 'None') continue;
-    if (p.type === 'num') o[p.name] = v instanceof Const ? bad(name, p, v, 'a number') : num(v, `"${p.name}" in ${name}()`);
+    if (p.type === 'num') { if (v instanceof Const) bad(name, p, v, 'a number'); o[p.name] = num(v, `"${p.name}" in ${name}()`); if (!Number.isFinite(o[p.name])) bad(name, p, v, 'a number'); }
     else if (p.type === 'bool') o[p.name] = truthy(v);
-    else if (p.type === 'func') { if (!v || v.constructor?.name === 'Const' || isNum(v) || typeof v !== 'object') throw new PyError('TypeError', `${name}() needs the name of a function, without brackets: ${name}(my_function).`); }
-    else if (GROUPS[p.type] && !(v instanceof Const && v.groups?.includes(p.type))) { if (p.type === 'color' && (isNum(v) || v instanceof Host || typeof v === 'string')) continue; bad(name, p, v, NEED[p.type] || GROUPS[p.type][0]); }
+    else if (p.type === 'func') { if (!isFunction(v)) throw new PyError('TypeError', `${name}() needs the name of a function, without brackets: ${name}(my_function).`); }
+    else if ((p.name === 'arg' || p.name === 'args') && v != null) valuesFor(name + '()', v);
+    else if (GROUPS[p.type] && !(v instanceof Const && v.groups?.includes(p.type))) { if (p.type === 'color' && (isNum(v) || typeof v === 'string')) continue; bad(name, p, v, NEED[p.type] || GROUPS[p.type][0]); }
   }
   return o;
 }
+const isFunction = (v) => v instanceof Func || v instanceof Native || (v instanceof Host && !!v.call);
+/** The values a function will be called with later. Checked now, so the mistake shows on the line that made it. */
+const valuesFor = (name, v) => { if (!Array.isArray(v)) throw new PyError('TypeError', `${name} needs the values for the function in brackets with a comma, like (5,), but got ${str(v)}.`); return [...v]; };
+const tooMany = (what) => { throw new PyError('MemoryError', what); };
 const bad = (name, p, v, need) => { throw new PyError('TypeError', `${name}() needs ${need} for "${p.name}", but got ${str(v)}.`); };
 
 // ---------------- units ----------------
@@ -112,7 +119,7 @@ const toDeg = (v, u) => (u === C.TURNS ? v * 360 : v), fromDeg = (d, u) => (u ==
 const toMM = (v, u) => (u === C.INCHES ? v * 25.4 : u === C['DistanceUnits.CM'] ? v * 10 : v), fromMM = (v, u) => (u === C.INCHES ? v / 25.4 : u === C['DistanceUnits.CM'] ? v / 10 : v);
 const toSec = (v, u) => (u === C.SECONDS ? v : v / 1000);
 const toRad = (v, u) => (u === C.PERCENT ? (v / 100) * MAX_W : u === C.RPM ? (v * 2 * Math.PI) / 60 : (v * Math.PI) / 180), fromRad = (w, u) => (u === C.PERCENT ? (w / MAX_W) * 100 : u === C.RPM ? (w * 60) / (2 * Math.PI) : (w * 180) / Math.PI);
-const D2R = Math.PI / 180; const fl = (x) => float(Math.round(x * 1e4) / 1e4);
+const D2R = Math.PI / 180; const fl = (x) => float(Math.round(x * 1e4) / 1e4 + 0);
 const waitFor = function* (c) { yield { w: () => c.done }; return null; };
 const cmdAll = (cs) => ({ get done() { return cs.every((c) => c.done); } });
 
@@ -162,9 +169,13 @@ export class World {
     for (const [n, s] of Object.entries(API[kind] || {})) { const f = impl[n]; h.attrs[n] = new Native(n, (a, kw, th) => { const o = take(n, s.sig, a, kw); if (!f) { this.sim.note('no-' + kind + n, `${n}() doesn't do anything in the simulator yet.`, 'info'); return s.ret === 'num' ? 0 : null; } return f.call(impl, o, th); }); }
     Object.assign(h.attrs, extra); return h;
   }
-  edge(get, cbs) { let was = !!get(); this.pollers.push(() => { const now = !!get(); if (now !== was) { was = now; for (const c of cbs) if (c.on === now) c.go(); } }); }
+  /** Something to do every tick. A program that keeps making new devices would slow everything down. */
+  every(f) { if (this.pollers.length >= 500) tooMany('This program makes too many devices. Make each one once, at the top.'); this.pollers.push(f); }
+  /** Remember a function for when something happens. */
+  add(cbs, o, on, th) { if (cbs.length >= 100) tooMany('Too many functions are waiting for this (100 is the most).'); cbs.push(this.callback(o, on, th)); }
+  edge(get, cbs) { let was = !!get(); this.every(() => { const now = !!get(); if (now !== was) { was = now; for (const c of cbs) if (c.on === now) c.go(); } }); }
   callback(o, on, th) { if (!th?.quiet) this.hooks++; const c = { on, live: null, go: () => { if (this.ended || (c.live && !c.live.done)) return; c.live = this.runner.spawnCall(o.callback, [...(o.arg ?? o.args ?? [])], { quiet: th?.quiet }); } }; return c; }
-  press(get, extra = {}) { const cbs = []; this.edge(get, cbs); return { pressing: () => !!get(), pressed: (o, th) => { cbs.push(this.callback(o, true, th)); }, released: (o, th) => { cbs.push(this.callback(o, false, th)); }, ...extra }; }
+  press(get, extra = {}) { const cbs = []; this.edge(get, cbs); return { pressing: () => !!get(), pressed: (o, th) => { this.add(cbs, o, true, th); }, released: (o, th) => { this.add(cbs, o, false, th); }, ...extra }; }
 
   motorImpl(ms, kind) {
     const W = this; const first = ms[0]; const each = (f) => { for (const m of ms) f(m); }; const avg = (f) => ms.reduce((s, m) => s + f(m), 0) / ms.length;
@@ -182,9 +193,9 @@ export class World {
     };
   }
   gyro() {
-    const s = this.sim; const g = { h: 0, r: 0, rot: () => s.rotation - g.r, head: () => { let v = (s.rotation - g.h) % 360; if (v < 0) v += 360; return v >= 359.995 ? 0 : v; } }; (this.gyros ||= []).push(g); const cbs = []; let last = s.rotation; this.pollers.push(() => { if (cbs.length && Math.abs(s.rotation - last) > 0.5) { last = s.rotation; cbs.forEach((c) => c.go()); } });
+    const s = this.sim; const g = { h: 0, r: 0, rot: () => s.rotation - g.r, head: () => { let v = (s.rotation - g.h) % 360; if (v < 0) v += 360; return v >= 359.995 ? 0 : v; } }; (this.gyros ||= []).push(g); const cbs = []; let last = s.rotation; this.every(() => { if (cbs.length && Math.abs(s.rotation - last) > 0.5) { last = s.rotation; cbs.forEach((c) => c.go()); } });
     g.api = {
-      heading: (o) => fl(fromDeg(g.head(), o.units)), rotation: (o) => fl(fromDeg(g.rot(), o.units)), set_heading: (o) => { g.h = s.rotation - toDeg(o.value ?? o.heading, o.units); }, set_rotation: (o) => { g.r = s.rotation - toDeg(o.value ?? o.rotation, o.units); }, reset_heading: () => { g.h = s.rotation; }, reset_rotation: () => { g.r = s.rotation; }, calibrate: () => { g.h = g.r = s.rotation; }, is_calibrating: () => false, changed: (o, th) => { cbs.push(this.callback(o, true, th)); },
+      heading: (o) => fl(fromDeg(g.head(), o.units)), rotation: (o) => fl(fromDeg(g.rot(), o.units)), set_heading: (o) => { g.h = s.rotation - toDeg(o.value ?? o.heading, o.units); }, set_rotation: (o) => { g.r = s.rotation - toDeg(o.value ?? o.rotation, o.units); }, reset_heading: () => { g.h = s.rotation; }, reset_rotation: () => { g.r = s.rotation; }, calibrate: () => { g.h = g.r = s.rotation; }, is_calibrating: () => false, changed: (o, th) => { this.add(cbs, o, true, th); },
       gyro_rate: (o) => (o.axis === C.ZAXIS ? fl(fromRad(-s.vel.w, o.units)) : fl(0)), rate: (o) => fl(fromRad(-s.vel.w, o.units)), acceleration: (o) => fl(o.axis === C.ZAXIS ? -1 : 0), orientation: (o) => { if (o.axis !== C['OrientationType.YAW']) return fl(0); const h = g.head(); return fl(fromDeg(h > 180 ? h - 360 : h, o.units)); }, installed: () => true,
     }; return g;
   }
@@ -197,7 +208,7 @@ export class World {
       c.step = () => { const e = c.target - s.rotation; const slow = Math.abs(s.vel.w) < 0.25; if ((Math.abs(e) < 0.4 * st.tol && slow) || (c.until != null && s.t >= c.until)) { c.done = true; st.cmd = null; st.turning = false; for (const m of all) m.stop(st.stop); return; } const x = Math.abs(e) * perDeg; const v = Math.sign(e) * Math.min(c.w, Math.sqrt(2 * 45 * x) / st.k, x * 14 + 0.08); run(v, -v); };
       c.step(); return wait ? waitFor(c) : null;
     };
-    this.pollers.push(() => { if (st.cmd?.step) { if (all.some((m) => m.slot != null && m.o.cmd == null)) { const c = st.cmd; begin(); c.done = true; } else st.cmd.step(); } });
+    this.every(() => { if (st.cmd?.step) { if (all.some((m) => m.slot != null && m.o.cmd == null)) { const c = st.cmd; begin(); c.done = true; } else st.cmd.step(); } });
     const go = (l, r, w, wait) => { begin(); const cs = [...L.map((m) => { m.stopMode = st.stop; m.timeout = st.timeout; return m.by(l, w); }), ...R.map((m) => { m.stopMode = st.stop; m.timeout = st.timeout; return m.by(r, w); })]; const c = cmdAll(cs); return wait ? waitFor(c) : null; };
     const G = (n) => (o) => need().api[n](o);
     return {
@@ -219,7 +230,7 @@ export class World {
     const N = {}; const W = this; const s = this.sim; for (const [n, c] of Object.entries(C)) { const [a, b] = n.split('.'); if (!b) { N[a] = c; continue; } N[a] ||= new Host(a, {}); N[a].attrs[b] = c; }
     N.VelocityUnits.attrs.PERCENT = C.PERCENT; N.VelocityUnits.attrs.RPM = C.RPM; N.DistanceUnits.attrs.MM = C.MM; N.DistanceUnits.attrs.INCHES = C.INCHES; N.TorqueUnits.attrs.PERCENT = C.PERCENT;
     N.Ports = new Host('Ports', Object.fromEntries(Array.from({ length: 12 }, (_, i) => ['PORT' + (i + 1), new Const('Ports.PORT' + (i + 1), i + 1, { port: i + 1 })])));
-    N.Color.call = (a) => { const h = isNum(a[0]) ? '#' + (num(a[0]) & 0xffffff).toString(16).padStart(6, '0') : str(a[0] ?? '#ffffff'); return new Const('Color', h, { hex: h, groups: ['color'] }); };
+    N.Color.call = (a) => { const h = a.length === 3 ? '#' + a.map((x) => Math.max(0, Math.min(255, Math.round(num(x, 'A colour value') || 0))).toString(16).padStart(2, '0')).join('') : hexOf(a[0] ?? 0xffffff) ?? str(a[0]); return new Const('Color', h, { hex: h, groups: ['color'] }); };
     const def = (n, f) => { N[n] = new Native(n, f); };
     const port = (n, v) => { if (!(v instanceof Const) || !v.port) throw new PyError('TypeError', `${n}() needs a port, like Ports.PORT1.`); return v.port; };
     const dly = (name) => function* (a, kw) { const o = take(name, FUNCS.wait.sig, a, kw); const until = s.t + Math.max(0, toSec(o.time, o.units)) - 1e-9; yield { w: () => s.t >= until }; return null; }; def('wait', dly('wait')); def('sleep', dly('sleep'));
@@ -228,36 +239,37 @@ export class World {
       const d = W.D.motors.find((x) => x.port === p); if (!d) s.note('port' + p, `No motor in your CAD is plugged into port ${p}, so this one won't move anything.`); const m = new MotorDev(W, p, truthy(rev ?? false), d ? d.m : null); return W.host('Motor', W.motorImpl([m], 'Motor'));
     });
     const motorsOf = (n, x) => { const m = x?.impl?.motors; if (!m || !['Motor', 'MotorGroup'].includes(x.type)) throw new PyError('TypeError', `${n}() needs motors.`); return m; };
-    def('MotorGroup', (a) => { if (!a.length) throw new PyError('TypeError', 'MotorGroup() needs at least one motor.'); return W.host('MotorGroup', W.motorImpl(a.flatMap((x) => motorsOf('MotorGroup', x)), 'MotorGroup')); });
+    def('MotorGroup', (a) => { if (!a.length) throw new PyError('TypeError', 'MotorGroup() needs at least one motor.'); const m = []; for (const x of a) { m.push(...motorsOf('MotorGroup', x)); if (m.length > 100) tooMany("A motor group can't have more than 100 motors."); } return W.host('MotorGroup', W.motorImpl(m, 'MotorGroup')); });
     const drive = (n, smart) => (a, kw) => {
-      const keys = ['lm', 'rm', ...(smart ? ['g'] : []), 'wheelTravel', 'trackWidth', 'wheelBase', 'units', 'externalGearRatio']; const o = { wheelTravel: 200, trackWidth: 176, wheelBase: 76, units: C.MM, externalGearRatio: 1 }; a.forEach((v, i) => { if (!keys[i]) throw new PyError('TypeError', `${n}() got too many values.`); o[keys[i]] = v; }); Object.assign(o, kw);
-      const g = smart ? o.g?.impl?.gyroRef : null; if (smart && !g) throw new PyError('TypeError', 'SmartDrive() needs a gyro as its third value, like brain_inertial.'); const travel = toMM(num(o.wheelTravel), o.units) * num(o.externalGearRatio); if (!(travel > 0)) throw new PyError('ValueError', 'The wheel travel has to be more than 0.');
+      const keys = ['lm', 'rm', ...(smart ? ['g'] : []), 'wheelTravel', 'trackWidth', 'wheelBase', 'units', 'externalGearRatio']; const o = { wheelTravel: 200, trackWidth: 176, wheelBase: 76, units: C.MM, externalGearRatio: 1 }; a.forEach((v, i) => { if (!keys[i]) throw new PyError('TypeError', `${n}() got too many values.`); o[keys[i]] = v; });
+      for (const [k, v] of Object.entries(kw || {})) { const i = keys.indexOf(k), s = i < 0 && suggest(k, keys); if (i < 0) throw new PyError('TypeError', `${n}() has no input called "${k}".` + (s ? ` Did you mean ${s}?` : '')); if (i < a.length) throw new PyError('TypeError', `${n}() got "${k}" twice.`); o[k] = v; }
+      const g = smart ? o.g?.impl?.gyroRef : null; if (smart && !g) throw new PyError('TypeError', 'SmartDrive() needs a gyro as its third value, like brain_inertial.'); const travel = toMM(num(o.wheelTravel), o.units) * num(o.externalGearRatio); if (!(travel > 0 && travel < Infinity)) throw new PyError('ValueError', 'The wheel travel has to be more than 0.');
       return W.host(n, W.driveImpl(motorsOf(n, o.lm), motorsOf(n, o.rm), g, travel, toMM(num(o.trackWidth), o.units)));
     }; def('SmartDrive', drive('SmartDrive', true)); def('DriveTrain', drive('DriveTrain', false));
     const gy = (kind) => () => { const g = W.gyro(); g.api.gyroRef = g; return W.host(kind, g.api); }; def('Inertial', gy('Inertial')); def('Gyro', (a) => { W.sensor(port('Gyro', a[0]), ['228-3014'], 'Gyro Sensor'); return gy('Gyro')(); });
-    const dist = (kind, lo, hi) => (a) => { const d = W.sensor(port(kind, a[0]), ['228-3011'], 'Distance Sensor'); const see = () => (d ? s.distance(d, hi) : null); let last = null; const read = (o) => { const h = see(); return fl(fromMM(h ? Math.max(lo, h.t) : 9999, o.units)); }; if (d) W.pollers.push(() => { if (last && s.t - last.t < 0.05) return; const h = see(); const v = last && h && last.d != null ? (last.d - h.t) / (s.t - last.t || 1) / 1000 : 0; last = { t: s.t, d: h ? h.t : null, v }; }); return W.host(kind, { distance: read, object_distance: read, is_object_detected: () => !!see(), object_velocity: () => fl(last?.v || 0), object_size: () => C['ObjectSizeType.' + ((h) => (!h ? 'NONE' : /bag/.test(h.name) ? 'SMALL' : 'LARGE'))(see())], installed: () => !!d }); };
+    const dist = (kind, lo, hi) => (a) => { const d = W.sensor(port(kind, a[0]), ['228-3011'], 'Distance Sensor'); const see = () => (d ? s.distance(d, hi) : null); let last = null; const read = (o) => { const h = see(); return fl(fromMM(h ? Math.max(lo, h.t) : 9999, o.units)); }; if (d) W.every(() => { if (last && s.t - last.t < 0.05) return; const h = see(); const v = last && h && last.d != null ? (last.d - h.t) / (s.t - last.t || 1) / 1000 : 0; last = { t: s.t, d: h ? h.t : null, v }; }); return W.host(kind, { distance: read, object_distance: read, is_object_detected: () => !!see(), object_velocity: () => fl(last?.v || 0), object_size: () => C['ObjectSizeType.' + ((h) => (!h ? 'NONE' : /bag/.test(h.name) ? 'SMALL' : 'LARGE'))(see())], installed: () => !!d }); };
     def('Distance', dist('Distance', 20, 2000)); def('Sonar', dist('Sonar', 24, 1000));
     const light = (kind) => (a) => {
       const d = W.sensor(port(kind, a[0]), ['228-3012'], kind === 'Optical' ? 'Optical Sensor' : 'Color Sensor'); const see = () => { if (!d) return null; const { p, d: dir } = s.eye(d); return s.cast(p, dir, 57); }; const near = () => !!see(); const cbs = []; W.edge(near, cbs); const st = {};
       const col = () => { const h = see(); return h && HUE[h.color] != null ? h.color : null; }; const bright = () => { const h = see(); return h ? Math.round((h.color === 'FLOOR' ? 25 : h.color ? 70 : 45) * (1 - h.t / 90)) : 0; };
-      return W.host(kind, { color: () => { const c0 = col(); return kind === 'Optical' ? C['Color.' + (c0 || 'TRANSPARENT')] : `Color 00${(COLOR_HEX[c0] || '#000000').slice(1).toUpperCase()}`; }, hue: () => fl(HUE[col()] ?? 0), brightness: bright, rgb: () => { const h = COLOR_HEX[col()] || '#000000'; return tuple([1, 3, 5].map((i) => fl(parseInt(h.slice(i, i + 2), 16))).concat(fl(bright() / 100))); }, is_near_object: near, set_light: () => { st.on = 1; }, set_light_power: () => { st.on = 1; }, object_detected: (o, th) => { cbs.push(W.callback(o, true, th)); }, object_lost: (o, th) => { cbs.push(W.callback(o, false, th)); }, object_detect_threshold: (o) => { if (o.value) st.th = o.value; return st.th || 100; }, installed: () => !!d });
+      return W.host(kind, { color: () => { const c0 = col(); return kind === 'Optical' ? C['Color.' + (c0 || 'TRANSPARENT')] : `Color 00${(COLOR_HEX[c0] || '#000000').slice(1).toUpperCase()}`; }, hue: () => fl(HUE[col()] ?? 0), brightness: bright, rgb: () => { const h = COLOR_HEX[col()] || '#000000'; return tuple([1, 3, 5].map((i) => fl(parseInt(h.slice(i, i + 2), 16))).concat(fl(bright() / 100))); }, is_near_object: near, set_light: () => { st.on = 1; }, set_light_power: () => { st.on = 1; }, object_detected: (o, th) => { W.add(cbs, o, true, th); }, object_lost: (o, th) => { W.add(cbs, o, false, th); }, object_detect_threshold: (o) => { if (o.value) st.th = o.value; return st.th || 100; }, installed: () => !!d });
     }; def('Optical', light('Optical')); def('ColorSensor', light('ColorSensor'));
     def('Bumper', (a) => { const d = W.sensor(port('Bumper', a[0]), ['228-2677'], 'Bumper Switch'); return W.host('Bumper', W.press(() => !!d && (W.pressed.has(d.uid) || s.bumped(d)), {})); });
     def('Touchled', (a) => {
-      const d = W.sensor(port('Touchled', a[0]), ['228-3010'], 'Touch LED'); const st = { color: 'WHITE', hex: '#ffffff', on: false, bright: 100, blink: null }; if (d) W.leds.set(d.uid, st); const set = (c) => { st.color = c.name.replace('Color.', ''); st.hex = c.hex || COLOR_HEX[st.color] || '#ffffff'; };
+      const d = W.sensor(port('Touchled', a[0]), ['228-3010'], 'Touch LED'); const st = { color: 'WHITE', hex: '#ffffff', on: false, bright: 100, blink: null }; if (d) W.leds.set(d.uid, st); const set = (c) => { const h = hexOf(c); if (!h) throw new PyError('TypeError', `The light needs a colour like Color.RED, but got ${str(c)}.`); st.color = c instanceof Const ? c.name.replace('Color.', '') : ''; st.hex = h; };
       return W.host('Touchled', W.press(() => !!d && W.pressed.has(d.uid), { set_color: (o) => { set(o.color); st.on = true; st.blink = null; }, on: (o) => { set(o.value); st.on = true; st.bright = 100; }, off: () => { st.on = false; }, toggle: () => { st.on = !st.on; }, set_brightness: (o) => { st.bright = Math.max(0, Math.min(100, o.value)); if (!st.bright) st.blink = null; st.on = st.bright > 0; }, set_blink: (o) => { set(o.color); st.on = true; st.blink = [Math.max(0.02, o.ontime), Math.max(0.02, o.offtime)]; }, set_fade: () => {}, installed: () => !!d }));
     });
     def('Pneumatic', (a) => { port('Pneumatic', a[0]); s.note('air', "Pneumatics don't move in the simulator yet, so those commands are skipped.", 'info'); return W.host('Pneumatic', Object.fromEntries(Object.keys(API.Pneumatic).map((k) => [k, () => (k === 'installed' ? false : null)]))); });
     for (const v of ['Vision', 'AiVision', 'Signature', 'Code']) def(v, () => { throw new PyError('NotImplementedError', "VIQCAD can't simulate the Vision Sensor yet."); });
-    const timer = () => { let z = s.t; W.timers = (W.timers || []).concat(() => { z = 0; }); return W.host('Timer', { time: (o) => (o.units === C.SECONDS ? fl(s.t - z) : Math.round((s.t - z) * 1000)), clear: () => { z = s.t; }, system: () => Math.round(s.t * 1000), system_high_res: () => Math.round(s.t * 1e6), event: (o, th) => { if (W.due.length >= 100) throw new PyError('MemoryError', 'Too many timer events are waiting (100 is the most).'); W.due.push({ at: s.t + o.delay / 1000, f: o.callback, a: [...(o.arg ?? [])], quiet: !!th?.quiet }); } }); }; def('Timer', timer);
+    const timer = () => { let z = s.t; return W.host('Timer', { time: (o) => (o.units === C.SECONDS ? fl(s.t - z) : Math.round((s.t - z) * 1000)), clear: () => { z = s.t; }, system: () => Math.round(s.t * 1000), system_high_res: () => Math.round(s.t * 1e6), event: (o, th) => { if (W.due.length >= 100) throw new PyError('MemoryError', 'Too many timer events are waiting (100 is the most).'); W.due.push({ at: s.t + o.delay / 1000, f: o.callback, a: [...(o.arg ?? [])], quiet: !!th?.quiet }); } }); }; def('Timer', timer);
     def('Brain', () => {
       const scr = W.screen; const sc = Object.fromEntries(Object.keys(API.Screen).map((k) => [k, (o) => scr[k](o)])); const press = (b) => W.host('Button', W.press(() => W.held('brain' + b)));
       const out = (vals, sep, prec) => vals.map((v) => brainText(v, prec)).join(str(sep));
       return W.host('Brain', { print: (o) => W.print(out(o.values, o.sep, o.precision)), new_line: () => W.print('\n'), clear: () => W.io.clear?.(), set_print_color: () => {}, play_sound: (o) => { W.io.sound?.(o.sound.name.replace('SoundType.', '')); }, play_note: (o) => { W.io.note?.(o.octave, o.note, o.duration); }, sound_off: () => { W.io.sound?.(null); }, program_stop: function* () { W.stopNow = true; yield { w: () => false }; } }, { screen: W.host('Screen', sc), timer: timer(), battery: W.host('Battery', { capacity: () => 100, voltage: (o) => (o.units === C.VOLT ? fl(7.2) : 7200), current: () => fl(0.3) }), buttonCheck: press('Check'), buttonLeft: press('Left'), buttonRight: press('Right') });
     });
-    def('Controller', () => { const at = {}; for (const b of BUTTONS) at['button' + b] = W.host('Button', W.press(() => W.held(b))); for (const x of 'ABCD') { const cbs = []; let last = 0; const get = () => Math.round(W.axis(x)); W.pollers.push(() => { const v = get(); if (v !== last) { last = v; cbs.forEach((c) => c.go()); } }); at['axis' + x] = W.host('Axis', { position: get, changed: (o, th) => { cbs.push(W.callback(o, true, th)); } }); } return W.host('Controller', {}, at); });
-    def('Thread', (a, kw, th) => { const o = take('Thread', FUNCS.Thread.sig, a, kw); W.runner.roomFor(); const t = W.runner.spawnCall(o.function, [...o.args], { quiet: th.quiet }); return W.host('Thread', { stop: () => { t.done = true; } }); });
-    def('Event', () => { const fns = []; const fire = (th) => W.runner.roomFor(fns.length) ?? fns.map((c) => W.runner.spawnCall(c.f, c.a, { quiet: th.quiet })); const h = W.host('Event', { broadcast: (o, th) => { fire(th); }, broadcast_and_wait: function* (o, th) { const l = fire(th); yield { w: () => l.every((t) => t.done) }; return null; } }); h.call = (a) => { fns.push({ f: a[0], a: a[1] ? [...a[1]] : [] }); }; return h; });
+    def('Controller', () => { const at = {}; for (const b of BUTTONS) at['button' + b] = W.host('Button', W.press(() => W.held(b))); for (const x of 'ABCD') { const cbs = []; let last = 0; const get = () => Math.round(W.axis(x)); W.every(() => { const v = get(); if (v !== last) { last = v; cbs.forEach((c) => c.go()); } }); at['axis' + x] = W.host('Axis', { position: get, changed: (o, th) => { W.add(cbs, o, true, th); } }); } return W.host('Controller', {}, at); });
+    def('Thread', (a, kw, th) => { const o = take('Thread', FUNCS.Thread.sig, a, kw); W.runner.roomFor(); const t = W.runner.spawnCall(o.function, [...(o.args ?? [])], { quiet: th.quiet }); return W.host('Thread', { stop: () => { t.done = true; } }); });
+    def('Event', () => { const fns = []; const fire = (th) => W.runner.roomFor(fns.length) ?? fns.map((c) => W.runner.spawnCall(c.f, c.a, { quiet: th.quiet })); if ((W.events = (W.events || 0) + 1) > 1000) tooMany('Too many events (1000 is the most).'); const h = W.host('Event', { broadcast: (o, th) => { fire(th); }, broadcast_and_wait: function* (o, th) { const l = fire(th); yield { w: () => l.every((t) => t.done) }; return null; } }); h.call = (a) => { if (!isFunction(a[0])) throw new PyError('TypeError', 'An event needs the name of a function, without brackets: my_event(my_function).'); if (fns.length >= 100) tooMany('Too many functions are waiting for this (100 is the most).'); fns.push({ f: a[0], a: a[1] == null ? [] : valuesFor('The event', a[1]) }); }; return h; });
     def('clear_console', () => { W.io.clear?.(); }); def('set_console_text_color', () => {}); def('input', () => { throw new PyError('NotImplementedError', "input() doesn't work in the simulator: there is nobody typing on the robot."); });
     return N;
   }
@@ -266,7 +278,7 @@ export class World {
     Object.assign(math, { log: f1('log', (x, b) => (b ? Math.log(x) / Math.log(b) : Math.log(x))), log10: f1('log10', Math.log10), hypot: f1('hypot', Math.hypot), fabs: f1('fabs', Math.abs), pow: f1('pow', Math.pow), radians: f1('radians', (x) => x * D2R), degrees: f1('degrees', (x) => x / D2R), copysign: f1('copysign', (a, b) => Math.abs(a) * (b < 0 || Object.is(b, -0) ? -1 : 1)), floor: new Native('floor', (a) => Math.floor(num(a[0]))), ceil: new Native('ceil', (a) => Math.ceil(num(a[0])) + 0), trunc: new Native('trunc', (a) => Math.trunc(num(a[0])) + 0), pi: Math.PI, e: Math.E });
     let seed = Math.floor(Math.random() * 2 ** 31) || 1; const rnd = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
     const int = (a, b) => { if (b < a) throw new PyError('ValueError', 'The first number has to be the smaller one.'); return a + Math.floor(rnd() * (b - a + 1)); };
-    const random = { random: new Native('random', () => float(rnd())), uniform: new Native('uniform', (a) => float(num(a[0]) + rnd() * (num(a[1]) - num(a[0])))), randint: new Native('randint', (a) => int(num(a[0]), num(a[1]))), randrange: new Native('randrange', (a) => { const [x, y, st = 1] = a.length === 1 ? [0, num(a[0])] : a.map((v) => num(v)); const n = Math.ceil((y - x) / st); if (n < 1) throw new PyError('ValueError', 'randrange() has nothing to choose from.'); return x + st * int(0, n - 1); }), choice: new Native('choice', (a) => { if (!a[0]?.length) throw new PyError('IndexError', "Can't choose from an empty list."); return a[0][int(0, a[0].length - 1)]; }), seed: new Native('seed', (a) => { seed = Math.trunc(num(a[0] ?? 1)); }), getrandbits: new Native('getrandbits', (a) => int(0, 2 ** num(a[0]) - 1)) };
+    const random = { random: new Native('random', () => float(rnd())), uniform: new Native('uniform', (a) => float(num(a[0]) + rnd() * (num(a[1]) - num(a[0])))), randint: new Native('randint', (a) => int(num(a[0]), num(a[1]))), randrange: new Native('randrange', (a) => { const [x, y, st = 1] = a.length === 1 ? [0, num(a[0])] : a.map((v) => num(v)); const n = Math.ceil((y - x) / st); if (n < 1) throw new PyError('ValueError', 'randrange() has nothing to choose from.'); return x + st * int(0, n - 1); }), choice: new Native('choice', (a) => { const l = toList(a[0]); if (!l.length) throw new PyError('IndexError', "Can't choose from an empty list."); return l[int(0, l.length - 1)]; }), seed: new Native('seed', (a) => { seed = Math.trunc(num(a[0] ?? 1)); }), getrandbits: new Native('getrandbits', (a) => int(0, 2 ** num(a[0]) - 1)) };
     const time = { sleep: new Native('sleep', (a) => { const s = this.sim, u = s.t + num(a[0]); return (function* () { yield { w: () => s.t >= u }; return null; })(); }), sleep_ms: new Native('sleep_ms', (a) => { const s = this.sim, u = s.t + num(a[0]) / 1000; return (function* () { yield { w: () => s.t >= u }; return null; })(); }), ticks_ms: new Native('ticks_ms', () => Math.round(this.sim.t * 1000)), ticks_diff: new Native('ticks_diff', (a) => num(a[0]) - num(a[1])), time: new Native('time', () => float(this.sim.t)) };
     const m = (a) => new Host('module', a); return { math: m(math), random: m(random), urandom: m(random), time: m(time), utime: m(time), vex: m({}) };
   }
@@ -279,7 +291,7 @@ const FONT = { 12: 6, 15: 8, 20: 10, 30: 15, 40: 20, 60: 30 };
 class BrainScreen {
   constructor(ctx) { this.g = ctx; this.reset(); }
   reset() { this.r = 1; this.c = 1; this.size = 20; this.prop = false; this.pen = '#ffffff'; this.fill = '#000000'; this.pw = 1; this.ox = this.oy = 0; this.used = false; this.text = ''; if (this.g) { this.g.restore?.(); this.g.save(); this.g.fillStyle = '#000'; this.g.fillRect(0, 0, 160, 108); } }
-  hex(c, d) { return c == null ? d : c.hex || COLOR_HEX[c.name?.replace('Color.', '')] || (isNum(c) ? '#' + (num(c) & 0xffffff).toString(16).padStart(6, '0') : d); }
+  hex(c, d) { return c == null ? d : hexOf(c) || d; }
   get cw() { return FONT[this.size]; }
   put(s, x, y, opaque) { this.used = true; const g = this.g; if (!g) return; g.font = `${this.prop ? '' : '600 '}${this.size * 0.82}px ${this.prop ? 'system-ui, sans-serif' : 'ui-monospace, Menlo, monospace'}`; g.textBaseline = 'middle'; if (opaque) { g.fillStyle = this.fill; g.fillRect(x, y, s.length * this.cw, this.size); } g.fillStyle = this.pen; if (this.prop) g.fillText(s, x, y + this.size / 2 + 1); else [...s].forEach((ch, i) => { g.textAlign = 'center'; g.fillText(ch, x + (i + 0.5) * this.cw, y + this.size / 2 + 1); g.textAlign = 'left'; }); }
   print(o) { const s = o.text.map((v) => brainText(v, o.precision)).join(''); this.text += s; this.put(s, this.ox + (this.c - 1) * this.cw, this.oy + (this.r - 1) * this.size, o.opaque); this.c += s.length; }

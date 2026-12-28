@@ -99,6 +99,8 @@ export function init() {
   vp.extraGroup.add(outline);
   features.cutaway = () => { setCutaway(!state.on); if (state.on) toast('Cut-away on — choose X, Y or Z and drag the slider', 'info', 2200); };
   onChange(() => { if (state.on) { const k = state.axis, v = position(); state.box = modelBox(); const span = state.box.max.getComponent(k) - state.box.min.getComponent(k); state.t = Math.min(1, Math.max(0, (v - state.box.min.getComponent(k)) / span)); syncPanel(); apply(); } });
+  window.addEventListener('cad-mode', () => { if (state.on && features.codeOpen()) setCutaway(false); });
+  onChange((why) => { if (why === 'load' && state.on) setCutaway(false); });
   // new part materials appear as parts are added: keep them double-sided while cutting
   vp.onFrame.add(() => { if (state.on) for (const m of vp.meshes.values()) { const mat = Array.isArray(m.material) ? m.material[0] : m.material; if (mat && mat.side !== THREE.DoubleSide) { apply(); break; } } });
   window.cadMech = Object.assign(window.cadMech || {}, { setCutaway, cutState: state, cutPlane: plane });

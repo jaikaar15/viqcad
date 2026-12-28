@@ -1,11 +1,12 @@
 // Feature module: versions — named snapshots of the robot kept in the document (doc.versions, saved in autosave and
 // .iqcad files), restore (undoable), compare, rename, delete; plus "share codes" (compact text copy of the model).
 import { features } from './features.js';
-import { doc, serialize, load, checkpoint, emit, autosave, isPartVisible } from './doc.js';
+import { doc, serialize, load, cleanRobot, checkpoint, emit, autosave, isPartVisible } from './doc.js';
 import { syncScene, fitView } from './viewport.js';
 import { clearSelection } from './interact.js';
 import { preload } from './files.js';
-import { el, uid, bytesToB64, b64ToBytes, inflateRaw } from './util.js';
+import { keepRecent } from './feat-recent.js';
+import { el, uid, count, bytesToB64, b64ToBytes, inflateRaw } from './util.js';
 import { toast, modal, promptText } from './ui-core.js';
 import { renderParts, injectStyle, keyGuard, fmtDate, partName, isTopModal } from './feat-docs-render.js';
 
@@ -150,7 +151,7 @@ export async function decodeShare(code) {
   try { data = JSON.parse(new TextDecoder().decode(await inflateRaw(b64ToBytes(s)))); }
   catch (e) { throw new Error('that code is incomplete or damaged — copy the whole thing and try again'); }
   if (!data || !Array.isArray(data.parts)) throw new Error('the code has no robot in it');
-  return data;
+  return cleanRobot(data).data;
 }
 export async function copyShareCode() {
   if (!doc.parts.size) { toast('Nothing to share yet — add some parts first'); return null; }
@@ -165,11 +166,11 @@ export async function copyShareCode() {
 }
 export async function openCode(code) {
   const data = await decodeShare(code);
-  checkpoint('Open from code', { all: true });
+  keepRecent(); checkpoint('Open from code', { all: true });
   load(data, { keepVersions: true });
   clearSelection(); await preload(); syncScene(); emit('load');
   fitView(null);
-  toast(`Opened “${doc.name}” (${doc.parts.size} parts) — Undo goes back`, 'ok');
+  toast(`Opened “${doc.name}” (${count(doc.parts.size)}) — Undo goes back`, 'ok');
   return data;
 }
 function openFromCode() {

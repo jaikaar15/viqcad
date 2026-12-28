@@ -5,6 +5,8 @@ import { vp, pickPart, rayFrom } from './viewport.js';
 import { app, onApp } from './interact.js';
 import { setHint, toast, openMenu } from './ui-core.js';
 import { el } from './util.js';
+import { onChange } from './doc.js';
+import { features } from './features.js';
 
 let tool = null;     // {name, test(hit, ev) -> 'ok' | reason string | null, pick(hit, ev), done(), cancel(), hint() -> {html, actions, extra}}
 let pending = null;  // {x, y, hit, res}
@@ -89,6 +91,9 @@ function install() {
     else if (ev.key === 'Backspace' || ev.key === 'Delete') { if (tool.undoPick) { ev.stopPropagation(); ev.preventDefault(); tool.undoPick(); } }
   }, true);
   onApp((r) => { if (r === 'mode' && app.mode === 'place' && tool) endTool(); });
+  // half-made chains, bands and tubes don't follow you into Code mode or onto another robot
+  window.addEventListener('cad-mode', () => { if (features.codeOpen()) endTool(); });
+  onChange((why) => { if (why === 'load') endTool(); });
 }
 
 // ---------- small 3D markers ----------

@@ -1,14 +1,16 @@
 // A small scripting API on window.cad — used for testing now and by the Codex co-designer later.
 import * as THREE from 'three';
 import { doc, serialize, load, checkpoint, addPart, removeParts, emit } from './doc.js';
-import { vp, syncScene, fitView } from './viewport.js';
+import { vp, syncScene, fitView, viewFrom, setOrtho } from './viewport.js';
 import { catalog, byId, loadDef, getDefSync, searchParts } from './library.js';
 import { select, selectedParts, placementState, startPlacement, cancelPlacement } from './interact.js';
-import { connectionGraph, partConn, findOverlaps, worldConn, solveSnap, nearestConn } from './snap.js';
+import { connectionGraph, partConn, findOverlaps, worldConn, solveSnap, nearestConn, overlapCount, shaftBore, stuckPins } from './snap.js';
 import { project } from './viewport.js';
 import { preload } from './files.js';
 import { renderThumb } from './thumbs.js';
+import { aoUniforms, volumeInfo } from './ao.js';
 import { features } from './features.js';
+import { checkData } from './feat-check.js';
 import * as codeRobot from './code/robot.js';
 import * as codeSim from './code/sim.js';
 import * as codeApi from './code/vexapi.js';
@@ -16,8 +18,8 @@ import * as codePy from './code/python.js';
 
 export function installAPI() {
   window.cad = {
-    THREE, doc, vp, features, code: { ...codeRobot, ...codeSim, ...codeApi, ...codePy }, catalog, byId, loadDef, getDefSync, searchParts, serialize, syncScene,
-    load(data) { load(data); syncScene(); emit('load'); }, fitView, select, selectedParts, connectionGraph, partConn, findOverlaps, worldConn, preload, placementState, startPlacement, cancelPlacement,
+    THREE, doc, vp, features, check: checkData, ao: aoUniforms, aoInfo: volumeInfo, code: { ...codeRobot, ...codeSim, ...codeApi, ...codePy }, catalog, byId, loadDef, getDefSync, searchParts, serialize, syncScene,
+    load(data) { load(data); syncScene(); emit('load'); }, fitView, viewFrom, setOrtho, select, selectedParts, connectionGraph, partConn, findOverlaps, overlapCount, shaftBore, stuckPins, worldConn, preload, placementState, startPlacement, cancelPlacement,
     async add(type, matrix, opts = {}) { await loadDef(type); checkpoint('Add'); const p = addPart(type, matrix || new THREE.Matrix4(), opts); syncScene(); emit('edit'); return p.uid; },
     remove(uids) { checkpoint('Delete'); removeParts(uids); syncScene(); emit('edit'); },
     // Where would a part of `type` snap if hovered at world `point` on part `hitUid`? (testing and the AI co-designer)

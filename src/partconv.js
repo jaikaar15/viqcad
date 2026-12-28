@@ -26,10 +26,10 @@ export function partInfo(base, dir = '') {
   if (m) {
     partNo = m[1];
     name = base.replace(/\s*\(228-[\d-]+\)\s*/, ' ').replace(/\.(step|stp)$/i, '').trim();
-  } else if (/^228-2500-196[01]/.test(base)) {
+  } else if ((m = /^(228-2500-196[01]).*\((\d+) Hub\)/.exec(base))) {
     // "228-2500-1960 (1950 Hub).STEP": tire+hub assemblies
-    partNo = base.slice(0, 13);
-    const hub = /\((\d+) Hub\)/.exec(base)[1];
+    partNo = m[1];
+    const hub = m[2];
     name = (partNo.endsWith('1960') ? 'Tire 200mm Travel' : 'Tire 250mm Travel') + ` on ${hub} Hub`;
     partNo = partNo + '-' + hub;
   } else {
@@ -47,9 +47,10 @@ export function category(name) {
   if (/pin\b|pin with|pin \(|sheet pin|idler pin/.test(n) && !/beam|pinion/.test(n)) return 'Pins';
   if (/standoff/.test(n) && !/connector/.test(n)) return 'Standoffs';
   if (/shaft|collar|bushing|spacer|washer/.test(n)) return 'Shafts';
-  if (/gear|rack|ratchet|pawl|worm|differential|turntable/.test(n)) return 'Gears';
-  if (/\btire\b|wheel|hub\b|puck|omni/.test(n) && !/tank tread|traction link/.test(n)) return 'Wheels';
-  if (/sprocket|chain|tread|traction link|pulley|belt|rubber band|rope|tiebar/.test(n)) return 'Chain & Belts';
+  if (/propeller/.test(n)) return 'Special';
+  if (/gear|\brack|linear motion bracket|ratchet|pawl|worm|differential|turntable/.test(n) && !/landing gear/.test(n)) return 'Gears';
+  if (/\btire\b|wheel|hub\b|puck|\bomni-/.test(n) && !/tank tread|traction link/.test(n)) return 'Wheels';
+  if (/sprocket|chain|tread|traction link|pulley|belt|rubber band|\brope|tiebar/.test(n)) return 'Chain & Belts';
   if (/connector/.test(n)) return 'Connectors';
   if (/plate|panel|sheet/.test(n)) return 'Plates';
   if (/beam/.test(n)) return 'Beams';
@@ -89,7 +90,7 @@ export function processPart(meshes, name, cat) {
   let base = 0;
   const faceInfos = [];
   for (const m of meshes) {
-    const pos = m.attributes.position.array, nor = m.attributes.normal ? m.attributes.normal.array : null, I = m.index.array;
+    const pos = m.attributes.position.array, nor = m.attributes.normal?.array.length === pos.length ? m.attributes.normal.array : null, I = m.index.array;
     for (let i = 0; i < pos.length; i++) P.push(pos[i]);
     if (nor) for (let i = 0; i < nor.length; i++) N.push(nor[i]); else for (let i = 0; i < pos.length; i++) N.push(0);
     const faces = m.brep_faces && m.brep_faces.length ? m.brep_faces : [{ first: 0, last: I.length / 3 - 1, color: null }];
@@ -100,7 +101,7 @@ export function processPart(meshes, name, cat) {
       const g = byColor.get(key);
       for (let t = bf.first; t <= bf.last; t++) g.idx.push(base + I[t * 3], base + I[t * 3 + 1], base + I[t * 3 + 2]);
     }
-    for (const f of classifyFaces(m)) { if (f.type === 'plane' || f.type === 'cyl') faceInfos.push(f); else faceInfos.push(f); }
+    if (nor && m.brep_faces) faceInfos.push(...classifyFaces(m));   // without normals the shape is fine, only its holes can't be found
     base += pos.length / 3;
   }
   const nv = P.length / 3;
@@ -142,7 +143,9 @@ function voxelize(P, I, lo, hi) {
   const r = 1.0;
   const o = lo.map((v) => Math.floor(v / r) * r - r);
   const d = [0, 1, 2].map((k) => Math.ceil((hi[k] - o[k]) / r) + 2);
-  const [nx, ny, nz] = d;
+  const [nx, ny, nz] = d; let work = 0;
+  const tooBig = () => new Error('it is too big to be a VEX IQ part');   // VEX's longest is 1.5 m, and its biggest a million cubes
+  if (!(Math.max(...d) <= 3000 && nx * ny * nz <= 4e7)) throw tooBig();
   const cols = new Array(nx * ny);
   for (let t = 0; t < I.length; t += 3) {
     const a = I[t] * 3, b = I[t + 1] * 3, c = I[t + 2] * 3;
@@ -151,6 +154,7 @@ function voxelize(P, I, lo, hi) {
     const y0 = Math.max(0, Math.ceil((Math.min(ay, by, cy) - o[1]) / r - 0.5)), y1 = Math.min(ny - 1, Math.floor((Math.max(ay, by, cy) - o[1]) / r - 0.5));
     const den = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
     if (Math.abs(den) < 1e-12) continue;
+    work += (x1 - x0 + 1) * (y1 - y0 + 1); if (work > 1e9) throw tooBig();
     for (let ix = x0; ix <= x1; ix++) for (let iy = y0; iy <= y1; iy++) {
       // tiny jitter avoids rays hitting shared edges exactly
       const px = o[0] + (ix + 0.5) * r + 1.3e-4, py = o[1] + (iy + 0.5) * r + 1.7e-4;
@@ -287,7 +291,9 @@ function findConnectors(faces, name, cat, lo, hi, vox, P, I) {
   }
 
   // ---- A: square axle holes (and S: square shafts), from pairs of parallel planes ~3.2 mm apart ----
-  const small = planes.filter((p) => p.area < 400);
+  // (the sides of a shaft: small faces, or narrow ones when it's a long shaft)
+  const narrow = (f) => { let far = 0; for (const q of f.pts) far = Math.max(far, len(sub(q, f.pts[0]))); return f.area < 3.6 * far; };
+  const small = planes.filter((p) => p.area < 400 || narrow(p));
   const pairs = [];
   for (let i = 0; i < small.length; i++) for (let j = i + 1; j < small.length; j++) {
     const A = small[i], B = small[j];

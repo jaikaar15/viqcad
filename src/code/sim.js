@@ -123,8 +123,8 @@ export class Sim {
   }
   buildLocks() {
     this.locked = new Map(); // motors that can't turn at all
-    for (const mo of this.model.motors) if (mo.problem === 'locked') this.locked.set(mo.i, 'its shaft is locked to the frame');
-    for (const c of this.model.constraints) if (!c.linkage) for (const r of c.rows) { const nz = []; for (let m = 0; m < this.nm; m++) if (Math.abs(r[m]) > c.tol[m]) nz.push(m); if (nz.length === 1 && !this.locked.has(nz[0])) this.locked.set(nz[0], c.kind === 'gear' ? 'one of its gears is jammed against a part that can\'t turn' : 'something it drives is locked to the frame'); }
+    const why = { socket: 'its shaft is locked to the frame', gear: 'one of its gears is jammed against a part that can\'t turn', chain: 'its chain is pulled two ways', drive: 'something else holds its shaft still' };
+    for (const [m, c] of this.model.locked) this.locked.set(m, why[c.kind] || 'something it drives is locked to the frame');
   }
   nameOf(m) { return this.D.motors[m]?.name || 'motor'; }
   note(key, text, level = 'warn') { if (!this.notes.has(key)) { this.notes.set(key, { key, text, level, t: this.t }); this.onNote?.(this.notes.get(key)); } }
@@ -165,10 +165,13 @@ export class Sim {
         let want = 0, got = 0; for (const q of this.wheels) { const s0 = q.w.k[m.i] * m.w; if (!s0) continue; want += Math.abs(s0); got += Math.sign(s0) * (q.roll[0] * act[0] + q.roll[1] * act[1] + q.roll[2] * act[2] * this.SC); }
         const r = clamp(got / want, 0, 1); m.load = 1 - r; k = this.slips ? 1 : r;
       } else m.load = 0;
-      m.ang += m.w * k * dt; m.real = m.w * k; if (k < 1) m.w *= Math.max(k, 0.02);
+      m.real = m.w * k; if (k < 1) m.w *= Math.max(k, 0.02);
       m.stalledFor = m.load > 0.6 && m.cmd ? m.stalledFor + dt : 0;
       if (m.stalledFor > 0.35) this.note('push', `The robot is pushing against ${hit?.name || 'something'}. ` + (this.slips ? 'Its wheels are spinning in place, so the distance the motors measure is wrong from here.' : 'Its motors have stalled, so a "drive for" can wait here forever. drivetrain.set_timeout(3, SECONDS) makes it give up.'));
     }
+    // motors that turn each other stay in step, also when only one of them is held up
+    if (this.model.mech.simple.length) { const real = this.model.settle(this.motors.map((m) => m.real), this.motors.map(() => 1)); this.motors.forEach((m, i) => { m.real = real[i]; }); }
+    for (const m of this.motors) m.ang += m.real * dt;
     for (const q of this.wheels) if (!q.w.driven) q.spin += ((q.roll[0] * act[0] + q.roll[1] * act[1] + q.roll[2] * act[2] * this.SC) / q.w.r) * dt; else q.spin = 0;
     if (this.bags.length) this.moveBags(); this.t += dt; this.n = (this.n || 0) + 1;
     if (this.n % 2 === 0) this.poseParts();
@@ -193,10 +196,18 @@ export class Sim {
       }
       let target = n ? want / n : 0;
       if (n && locked != null) { target = 0; this.note('lock' + locked, `${this.nameOf(locked)} can't turn: ${this.locked.get(locked)}.`); }
-      else if (pos && neg) { target = 0; this.note('fight' + g[0].m, `${g.map((q) => this.nameOf(q.m)).join(' and ')} are geared together but were told to turn against each other, so nothing moves. Reverse one of them.`); }
+      else if (pos && neg) { target = 0; const roles = new Set(g.map((q) => this.D.motors[q.m]?.role));
+        if (roles.has('left') && roles.has('right')) this.note('fight-drive', "This robot can't turn: its left and right wheels are geared together, so they can only go the same way." + (this.model.stuckDiffs.length ? ' The differential between them is locked, because its two inner bevel gears share a shaft. Take one of the two out.' : ''));
+        else this.note('fight' + g[0].m, `${g.map((q) => this.nameOf(q.m)).join(' and ')} are geared together but were told to turn against each other, so nothing moves. Reverse one of them.`);
+      }
       else if (n && hold != null && Math.abs(target) > 1e-3) { target = 0; this.note('hold' + hold, `${this.nameOf(hold)} is holding still (HOLD) while a motor geared to it tries to turn. Move them together as a motor group.`); }
       const rate = Math.abs(target) > Math.abs(S) && target * S >= 0 ? ACC : n || brake || hold != null ? BRAKE : COAST; const kmax = Math.max(...g.map((q) => Math.abs(q.k))); const lim = (rate * dt) / kmax;
       const next = S + clamp(target - S, -lim, lim); for (const { m, k } of g) this.motors[m].w = clamp(next * k, -MAX_W * 1.001 * kmax, MAX_W * 1.001 * kmax);
+    }
+    // three or more motors on one differential: their speeds have to add up; one that isn't told to run goes along
+    if (this.model.mixed.length) {
+      const w = this.model.settle(this.motors.map((o) => o.w), this.motors.map((o) => (o.cmd ? 1 : o.stop === 'HOLD' ? 0.5 : o.stop === 'BRAKE' ? 0.05 : 0.001))); this.motors.forEach((o, m) => { o.w = w[m]; });
+      for (const x of this.model.mixed) { const idle = x.motors.filter((m) => !this.motors[m].cmd && Math.abs(this.motors[m].w) > 0.5); if (idle.length && idle.length < x.motors.length) this.note('mixed' + idle[0], `${this.nameOf(idle[0])} shares a differential with ${x.motors.filter((m) => m !== idle[0]).map((m) => this.nameOf(m)).join(' and ')}, so it is dragged along. Run it with them for full power.`, 'info'); }
     }
   }
   finish(o, timedOut) { const c = o.cmd; if (!c) return; c.done = true; c.timedOut = !!timedOut; o.cmd = null; if (!timedOut) return; const wheels = this.D.motors[o.i]?.role; this.note(wheels ? 'timeout-drive' : 'timeout' + o.i, `${wheels ? 'The drivetrain' : this.nameOf(o.i)} hit its time limit before it got where it was told to go.`, 'info'); }
@@ -208,12 +219,11 @@ export class Sim {
   // ---- arms, gears, chains ----
   poseParts() {
     const ang = Float64Array.from(this.motors, (m) => m.ang); let same = this.mats.size > 0; for (let m = 0; m < this.nm && same; m++) if (Math.abs(ang[m] - this.good[m]) > 1e-9) same = false; if (same) return;
-    let res = this.model.pose(ang);
-    if (!res.ok) { // an arm or linkage can't go further: stop the motors that push it there
-      const good = this.good.slice();
-      for (const g of this.R.coupling) { const one = good.slice(); let ch = false; for (const { m } of g) if (ang[m] !== good[m]) { one[m] = ang[m]; ch = true; } if (!ch) continue; if (this.model.pose(one).ok) good.set(one); else for (const { m } of g) { const o = this.motors[m]; o.blocked = Math.sign(ang[m] - good[m]) || Math.sign(o.w); o.ang = good[m]; o.w = 0; this.note('end' + m, `${this.nameOf(m)} reached the end of its travel: what it drives can't go any further that way.`); } }
-      this.good = good; res = this.model.pose(good);
-    } else this.good = ang;
+    const res = this.model.advance(this.good, ang);
+    for (const m of res.blocked) { // an arm or linkage can't go further: stop the motors that push it there
+      const o = this.motors[m]; o.blocked = Math.sign(ang[m] - res.angles[m]) || Math.sign(o.w); o.ang = res.angles[m]; o.w = 0; this.note('end' + m, `${this.nameOf(m)} reached the end of its travel: what it drives can't go any further that way.`);
+    }
+    this.good = res.angles;
     this.mats = res.mats; const v = V(); const ground = this.R.ground;
     for (const q of this.pieces) if (q.swing) { const M = this.mats.get(q.cid); if (!M) continue; this.shape(q, q.corners.map((c) => v.copy(c).applyMatrix4(M).clone())); q.z0 -= ground; q.z1 -= ground; this.swung = true; }
   }

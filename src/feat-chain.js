@@ -7,6 +7,7 @@ import { byId, getDefSync, loadDef } from './library.js';
 import { features } from './features.js';
 import { toast } from './ui-core.js';
 import { startTool, endTool, refreshHint, segs, ringMarker, lineLoop, injectStyles } from './feat-mech-tool.js';
+import { sprocketInfo } from './chain-loops.js';
 import { basisFor, circleLoop, sampleLoop, chordCount, closingChord, walkChords, disposeGroup, spanLinks, polySlice } from './feat-mech-geom.js';
 
 const CHAIN = '228-2500-230', TREAD = '228-2500-231', PAD = '228-2500-239';
@@ -26,38 +27,6 @@ function linkPitch(id) {
   const def = getDefSync(id); if (!def) return NOMINAL_PITCH;
   const r = -def.box.min.y; const p = -def.box.min.z - r;
   return Math.abs(p - NOMINAL_PITCH) < 0.5 ? p : NOMINAL_PITCH;
-}
-
-// Angle phase of the tooth tips of a sprocket model, in its local plane (basis from its local axis). Cached per type.
-const phaseCache = new Map();
-function toothPhase(def, axisL, centerL, teeth, tip) {
-  const k = def.id + '|' + teeth; if (phaseCache.has(k)) return phaseCache.get(k);
-  const { e1, e2 } = basisFor(axisL); const pos = def.geom.attributes.position.array; const v = new THREE.Vector3();
-  let sx = 0, sy = 0;
-  for (let i = 0; i < pos.length; i += 3) {
-    v.set(pos[i] - centerL.x, pos[i + 1] - centerL.y, pos[i + 2] - centerL.z);
-    const x = v.dot(e1), y = v.dot(e2); if (Math.hypot(x, y) < tip - 0.4) continue;
-    const t = Math.atan2(y, x) * teeth; sx += Math.cos(t); sy += Math.sin(t);
-  }
-  const ph = sx || sy ? Math.atan2(sy, sx) / teeth : null; phaseCache.set(k, { ph, e1, e2 }); return phaseCache.get(k);
-}
-
-export function sprocketInfo(uidOrPart) {
-  const p = typeof uidOrPart === 'string' ? doc.parts.get(uidOrPart) : uidOrPart; if (!p) return null;
-  const m = /(\d+)\s*Tooth Sprocket/i.exec(byId.get(p.type)?.name || ''); if (!m) return null;
-  const def = getDefSync(p.type); if (!def) return null;
-  const teeth = +m[1];
-  const M = new THREE.Matrix4().fromArray(p.m); const n3 = new THREE.Matrix3().setFromMatrix4(M);
-  const c = def.conn.find((x) => x.t === 'A') || def.conn.find((x) => x.t === 'H');
-  const axisL = c ? c.av.clone() : new THREE.Vector3(0, 0, 1);
-  const centerL = c && c.t === 'A' ? c.pv.clone() : def.center.clone();
-  // tooth tip radius from the real geometry, across the axis
-  const s = def.box.getSize(new THREE.Vector3()); const k = Math.abs(axisL.x) > 0.9 ? 0 : Math.abs(axisL.y) > 0.9 ? 1 : 2;
-  const tip = Math.max(...[0, 1, 2].filter((i) => i !== k).map((i) => s.getComponent(i) / 2));
-  const tp = toothPhase(def, axisL, centerL, teeth, tip);
-  // world directions of the gaps between teeth (where the chain's bars sit)
-  const gaps = tp.ph == null ? null : [...Array(teeth)].map((_, i) => { const t = tp.ph + (Math.PI * (2 * i + 1)) / teeth; return tp.e1.clone().multiplyScalar(Math.cos(t)).addScaledVector(tp.e2, Math.sin(t)).applyMatrix3(n3).normalize(); });
-  return { uid: p.uid, teeth, center: centerL.applyMatrix4(M), axis: axisL.applyMatrix3(n3).normalize(), tip, gaps };
 }
 
 // Work out the loop and the links for the picked sprockets.

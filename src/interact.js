@@ -2,11 +2,12 @@
 import * as THREE from 'three';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { vp, pickPart, pickGround, pickField, fieldRestZ, project, syncScene, materialsFor, defaultColorFor, applyLook, updateOutline, fitView, setOrtho, setIsolate, isolateSet, rayFrom, worldBox, markInteractive } from './viewport.js';
-import { doc, checkpoint, addPart, removeParts, emit, undo, redo, isPartLocked, isPartVisible } from './doc.js';
+import { doc, bandsOn, addBands, checkpoint, addPart, removeParts, emit, undo, redo, isPartLocked, isPartVisible } from './doc.js';
 import { loadDef, getDefSync, byId } from './library.js';
-import { solveSnap, fitTypes, findOverlaps, collidesGroup, nearestConn, connectedComponent, connectionGraph, partConn, worldBoxOf } from './snap.js';
-import { HALF, PITCH, modKey, optKey, isMac, quatAngle } from './util.js';
-import { toast, setHint, openMenu, closeMenu } from './ui-core.js';
+import { solveSnap, fitTypes, findOverlaps, collidesGroup, nearestConn, grabOf, holeUnder, connectedComponent, connectionGraph, partConn, worldBoxOf, joinsAt, otherPin } from './snap.js';
+import { swingToFit } from './swing.js';
+import { HALF, PITCH, count, modKey, optKey, isMac, quatAngle } from './util.js';
+import { toast, setHint, setHintNote, openMenu, closeMenu } from './ui-core.js';
 
 export const app = {
   mode: 'idle', // idle | place | drag | gizmo
@@ -48,9 +49,13 @@ function setSnapTarget(uid) {
   vp.needsRender = true;
 }
 
+let picking = 0; // goes up whenever something else is picked, or picking is called off
+/** Hand the pointer these parts to place. False if they were still loading when something else was picked, or Esc pressed. */
 export async function startPlacement(items, opts = {}) {
   cancelPlacement();
+  const turn = picking, mode = app.mode;
   const defs = await Promise.all(items.map((it) => loadDef(it.type)));
+  if (turn !== picking || app.mode !== mode) return false;
   const ghost = new THREE.Group();
   items.forEach((it, i) => {
     it.def = defs[i];
@@ -63,20 +68,23 @@ export async function startPlacement(items, opts = {}) {
   vp.ghostGroup.add(ghost);
   const a = items[0].def;
   place = {
-    items, q: opts.q ? opts.q.clone() : new THREE.Quaternion(), grabConn: opts.grabConn ?? nearestConn(a, opts.grabLocal || a.center),
-    slide: 0, ghost, M: new THREE.Matrix4(), valid: true, keep: false, label: opts.label || 'Add part', fromLibrary: !!opts.fromLibrary,
+    items, q: opts.q ? opts.q.clone() : new THREE.Quaternion(), grabConn: opts.grabConn ?? grabOf(a, opts.grabLocal || a.center), chosen: false,
+    slide: 0, ghost, M: new THREE.Matrix4(), valid: true, keep: false, bands: opts.bands || [], label: opts.label || 'Add part', fromLibrary: !!opts.fromLibrary,
   };
-  app.mode = 'place';
+  app.mode = 'place'; detachGizmo(); // the arrows of a part picked earlier would take the click
   setHint(`<b>${items.length > 1 ? items.length + ' parts' : (byId.get(items[0].type)?.name || items[0].type)}</b> — click to place · <kbd>R</kbd> or <kbd>Shift</kbd>+scroll turn · <kbd>F</kbd> flip · <kbd>Tab</kbd> other hole · hold <kbd>${optKey}</kbd> to place freely, even inside other parts`, [
     { label: '↺', title: 'Turn left (Shift+R)', run: () => turnPlacing(-1) }, { label: '↻', title: 'Turn right (R)', run: () => turnPlacing(1) },
     { label: 'Flip', title: 'Flip over (F)', run: () => flipPlacing() }, { label: 'Cancel', run: cancelPlacement }]);
-  if (opts.event) updatePlacement(opts.event);
+  const at = opts.event || overEv; // the pointer may have been waiting over the robot while a part loaded
+  if (at) updatePlacement(at);
   appEmit('mode');
+  return true;
 }
 export function cancelPlacement() {
+  picking++;
   if (!place) return;
   vp.ghostGroup.remove(place.ghost); place = null; clearRings(); setSnapTarget(null); cancelAnimationFrame(moveRaf); moveRaf = 0;
-  app.mode = 'idle'; setHint(null); vp.needsRender = true; appEmit('mode');
+  app.mode = 'idle'; setHint(null); attachGizmo(); vp.needsRender = true; appEmit('mode');
 }
 function setGhostLook(valid) {
   place.ghost.children.forEach((m, i) => {
@@ -85,7 +93,7 @@ function setGhostLook(valid) {
   });
 }
 
-let lastEv = null;
+let lastEv = null, overEv = null; // overEv: the latest move, while the pointer is over the 3D view
 // pointer moves arrive faster than frames: do the snap search once per frame, for the latest position
 let moveRaf = 0, pendingMove = null;
 function queueMove(ev, fn) {
@@ -97,27 +105,71 @@ function updatePlacement(ev) {
   if (!place) return;
   markInteractive();
   const none = new Set();
-  const res = holdAtContact(place, computePose(ev, place.items, place.q, place.grabConn, place.slide, none, ev.altKey, place.turned, ev.altKey), place.items, none, ev.altKey);
+  const res = holdAtContact(place, computePose(ev, place.items, place.q, place.grabConn, place.slide, none, ev.altKey, place.turned, ev.altKey, null, place.chosen), place.items, none, ev.altKey);
   place.M.copy(res.M); place.valid = res.valid; place.snap = res.snap;
   setSnapTarget(res.snap && res.snap.tc ? res.snap.tc.uid : null);
   place.ghost.matrix.copy(res.M); place.ghost.matrixWorldNeedsUpdate = true; place.ghost.visible = true;
   setGhostLook(res.valid);
-  showRings(res.hit, place.items[0].def.conn[place.grabConn]?.t, res.snap, null);
+  tellJoined(place, res, place.items, none);
+  showRings(res.hit, place.items[0].def.conn[place.grabConn]?.t, res.snap, null, place.joined);
   vp.needsRender = true;
 }
+
+// Say how many pins the parts in hand are on, and when a beam reaches only one of two, why
+function tellJoined(st, res, items, exclude) {
+  st.swing = null; const on = (st.joined = res.snap && res.valid ? joinsAt(items, res.M, exclude) : []), n = on.length; let text = '', tone = '';
+  if (n > 1) {
+    const pins = on.filter((j) => j.t === 'P').length, holes = on.filter((j) => j.t === 'H').length;
+    text = holes === n ? `${n} pins go in` : `On ${n} ${pins + holes === n ? 'pins' : pins + holes ? 'pins and shafts' : 'shafts'}`; tone = 'good';
+  } else if (n === 1 && items.length === 1 && !st.turned && !st.chosen && res.snap.tc) {
+    const o = otherPin(items[0].def, res.snap.tc, exclude, occupied(exclude));
+    if (o) {
+      const away = o.gap / PITCH, whole = Math.abs(away - Math.round(away)) < 0.04; tone = 'warn';
+      const s = st === place && (!whole || o.gap > o.reach + 0.5) ? swingFor(res.snap.tc, o) : null; st.swing = s;
+      text = s ? `On 1 pin. The other pin is ${+away.toFixed(1)} holes away. Press S to swing ${s.here ? 'this' : 'that'} arm ${Math.max(1, Math.round(Math.abs(s.turn) * 180 / Math.PI))}°${s.parallel ? ': the arms end up parallel and it goes on both.' : ' so it goes on both.'}`
+        : !whole ? `On 1 pin. The other pin is ${away.toFixed(1)} holes away, so no straight beam fits both.`
+        : o.gap > o.reach + 0.5 ? `On 1 pin. The other pin is ${Math.round(away)} holes away: a 1x${Math.round(away) + 1} or longer reaches both.`
+          : 'On 1 pin. It can\'t reach the other one here: something is in the way, or it has no hole there.';
+    }
+  }
+  setHintNote(text, tone);
+}
+
+// the arm to swing so the part in hand reaches both pins, worked out once for each pair of pins
+let swung = null; // { key, fit }
+function swingFor(tc, o) {
+  let key = tc.uid + tc.i + o.uid + o.i + o.reach; for (const p of doc.parts.values()) key += '|' + p.m[12].toFixed(2) + p.m[14].toFixed(2) + p.m[0].toFixed(3);
+  if (swung?.key !== key) { const c = partConn(doc.parts.get(o.uid)).find((x) => x.i === o.i), fit = swingToFit(tc, c, o.gaps); swung = { key, fit: fit && { ...fit, here: fit.moves.has(tc.uid) } }; }
+  return swung.fit;
+}
+function swingArm() {
+  const s = place?.swing; if (!s) return;
+  const at = doc.parts.get(place.snap.tc.uid), c = partConn(at).find((x) => x.i === place.snap.tc.i).p.clone();
+  checkpoint('Swing the arm'); for (const [u, m] of s.moves) doc.parts.get(u).m = m;
+  syncScene(); emit('edit'); occupiedCache = null; swung = null; place.lastOk = null;
+  // the pin under the pointer may have moved: stay on it
+  const n = partConn(at).find((x) => x.i === place.snap.tc.i).p, a = project(c), b = project(n);
+  const e = { clientX: lastEv.clientX + b.x - a.x, clientY: lastEv.clientY + b.y - a.y, altKey: false, shiftKey: false };
+  updatePlacement(s.here ? e : lastEv);
+}
+
+// Near the horizon the pointer meets the floor kilometres away. Nothing is put farther out than this, in mm, unless it is there already.
+const YARD = 4000;
+const within = (p, was = 0) => (p.length() > Math.max(YARD, was) ? p.setLength(Math.max(YARD, was)) : p);
 
 // Compute where a rigid group (items[0] is the anchor) goes for the cursor.
 // keepTurn: the user has turned the part themselves, so a snap keeps that orientation as far as the hole allows
 // overlapOk: Option is held, so the parts may go inside other parts. noCollide: parts it may overlap anyway (it was
 // already inside them when the move began).
-function computePose(ev, items, q, grabConn, slide, exclude, free, keepTurn = false, overlapOk = false, noCollide = null) {
+function computePose(ev, items, q, grabConn, slide, exclude, free, keepTurn = false, overlapOk = false, noCollide = null, chosen = false) {
   const anchor = items[0].def;
   const others = items.slice(1).map((it) => ({ def: it.def, rel: it.rel }));
-  const hit = pickPart(ev, exclude);
+  let hit = pickPart(ev, exclude);
+  if (app.settings.magnet && !free) hit = holeUnder(rayFrom(ev).ray, anchor, exclude, hit ? hit.distance : Infinity) || hit;
   const cursor = { x: ev.clientX, y: ev.clientY };
   const fits = (M) => overlapOk || !groupHits(items, M, hitSet(exclude, noCollide));
   if (hit && app.settings.magnet && !free) {
-    const res = solveSnap({ anchor: { def: anchor, q0: q, grabConn }, hit, screen: project, cursor, exclude, others, slide, keepTurn, noCollide });
+    const res = solveSnap({ anchor: { def: anchor, q0: q, grabConn }, hit, screen: project, cursor, exclude, others, slide, keepTurn, noCollide, chosen, eye: rayFrom(ev).ray.direction.clone().negate() });
     if (res) return { M: res.M, valid: res.valid, snap: res, hit };
   }
   const R = new THREE.Matrix4().makeRotationFromQuaternion(q);
@@ -137,7 +189,8 @@ function computePose(ev, items, q, grabConn, slide, exclude, free, keepTurn = fa
   }
   const fh = pickField(ev);
   const gp = fh ? fh.point : pickGround(ev, 0);
-  if (!gp) return { M: place ? place.M.clone() : new THREE.Matrix4(), valid: true };
+  if (!gp) return { M: (place || drag)?.M.clone() ?? new THREE.Matrix4(), valid: true };
+  within(gp);
   const g = grabLocal.clone().applyMatrix4(R);
   const st = free ? 0.5 : HALF;
   const x = Math.round((gp.x) / st) * st, y = Math.round((gp.y) / st) * st;
@@ -267,7 +320,7 @@ function layoutRings() {
   rings.count = Math.min(RING_CAP, list.length); rings.visible = rings.count > 0;
   for (let i = 0; i < rings.count; i++) {
     const c = list[i];
-    const isHot = hot && c.p.distanceTo(hot.p) < 0.1;
+    const isHot = hot.some((h) => c.p.distanceTo(h.p) < 0.7);
     const k = pxPerMm(c.p);
     let px = (c.r || HOLE_R) * k;
     px = Math.max(RING_PX_MIN, c.r ? px : Math.min(RING_PX_MAX, px)) * (isHot ? 1.3 : 1);
@@ -279,7 +332,7 @@ function layoutRings() {
   rings.instanceMatrix.needsUpdate = true; if (rings.instanceColor) rings.instanceColor.needsUpdate = true;
   vp.needsRender = true;
 }
-function showRings(hit, mt, snap, exclude) {
+function showRings(hit, mt, snap, exclude, joined = []) {
   if (!hit || !mt || !app.settings.magnet) { clearRings(); return; }
   const fits = fitTypes(mt);
   const used = occupied(exclude);
@@ -300,28 +353,35 @@ function showRings(hit, mt, snap, exclude) {
   list.sort((a, b) => a.d - b.d);
   const shown = list.slice(0, RING_MAX).map((x) => x.c);
   const hotC = snap && snap.tc;
-  if (hotC && !shown.some((c) => c.p.distanceTo(hotC.p) < 0.1)) shown.push(hotC);
+  const hots = [...(hotC ? [hotC] : []), ...joined.filter((j) => !hotC || j.p.distanceTo(hotC.p) > 0.7).slice(0, 40)];
+  for (const h of hots) if (!shown.some((c) => c.p.distanceTo(h.p) < 0.7)) shown.push(h);
   if (!shown.length) { clearRings(); return; }
   if (!rings) { rings = new THREE.InstancedMesh(ringGeo, ringMat, RING_CAP); rings.renderOrder = 10; rings.frustumCulled = false; vp.overlay.add(rings); }
-  ringShown = { list: shown, hot: hotC || null };
+  ringShown = { list: shown, hot: hots };
   layoutRings();
 }
 
+/** Put the part in hand down where the mouse was let go (dragged in from the parts panel). */
+export function dropPlacement(ev) {
+  if (!place) return;
+  pendingMove = null; updatePlacement(ev); commitPlacement(ev.shiftKey);
+}
 function commitPlacement(shift) {
   if (!place) return;
   if (pendingMove) { const m = pendingMove; pendingMove = null; cancelAnimationFrame(moveRaf); moveRaf = 0; m.fn(m.ev); } // place where the click was
   if (!place.valid) { toast('That spot is taken — parts can\'t pass through each other', 'warn'); return; }
   checkpoint(place.label);
-  const added = [];
+  const added = [], now = new Map(), laid = place.items.length === 1 && place.snap?.tc && !place.joined?.length && place.snap.tc.t === 'H' && place.items[0].def.conn.includes(place.snap.mc) && place.snap.mc.t === 'H';
   for (const it of place.items) {
     const M = new THREE.Matrix4().multiplyMatrices(place.M, it.rel);
     const p = addPart(it.type, M, { color: it.color ?? null, folder: it.folder ?? null });
-    added.push(p.uid);
+    added.push(p.uid); if (it.was) now.set(it.was, p.uid);
   }
+  addBands(place.bands, now);
   syncScene(); emit('edit');
   select(added);
   occupiedCache = null;
-  if (!shift) cancelPlacement();
+  if (!shift) { cancelPlacement(); if (laid) appEmit('laid'); } // laid flat against another part, with no pin in it yet
   else { place.valid = false; place.lastOk = null; if (lastEv) updatePlacement(lastEv); }
 }
 
@@ -349,6 +409,14 @@ function turnPlacing(dir, fine = false) {
   const q = new THREE.Quaternion().setFromAxisAngle(ax, THREE.MathUtils.degToRad(stepFor(t.st, fine) * dir)).multiply(lastEv ? poseQuat(t.st.M) : t.st.q).normalize();
   if (!lastEv) { t.st.q = q; t.st.turned = true; return; }
   applyTurn(t.st, q, t.redo, 'turn it');
+}
+// Tab: hold the part by its next hole or pin. On two pins or more it moves along to the next place where it stays on that many.
+function nextHole(dir) {
+  const { conn } = place.items[0].def, order = conn.map((c, i) => i).sort((a, b) => conn[a].pv.x - conn[b].pv.x || conn[a].pv.y - conn[b].pv.y || conn[a].pv.z - conn[b].pv.z), n = order.length; if (!n) return;
+  const on = place.joined?.length || 0, was = place.M.clone(), held = conn.indexOf(place.snap?.mc), at = order.indexOf(held >= 0 ? held : place.grabConn);
+  const hold = (k) => { place.grabConn = order[(((at + dir * k) % n) + n) % n]; place.chosen = true; place.slide = 0; if (lastEv) updatePlacement(lastEv); };
+  if (on > 1 && lastEv) for (let k = 1; k < Math.min(n, 40); k++) { hold(k); if (place.joined.length >= Math.min(on, 2) && place.snap.mc === conn[place.grabConn] && !place.M.elements.every((v, i) => Math.abs(v - was.elements[i]) < 0.01)) return; }
+  hold(1);
 }
 function flipPlacing() {
   const t = turnState(); if (!t) return;
@@ -402,7 +470,7 @@ function beginDrag(ev) {
   const items = [{ def, rel: new THREE.Matrix4(), uid: anchorP.uid }];
   for (const u of uids) if (u !== anchorP.uid) { const p = doc.parts.get(u); items.push({ def: getDefSync(p.type), rel: Ainv.clone().multiply(new THREE.Matrix4().fromArray(p.m)), uid: u }); }
   const q = new THREE.Quaternion(); A.decompose(new THREE.Vector3(), q, new THREE.Vector3());
-  drag = { items, uids, start: new Map([...uids].map((u) => [u, doc.parts.get(u).m.slice()])), anchor: anchorP, grabConn: nearestConn(def, local), q, slide: 0, M: A.clone(), valid: true,
+  drag = { items, uids, start: new Map([...uids].map((u) => [u, doc.parts.get(u).m.slice()])), anchor: anchorP, grabConn: grabOf(def, local, true), q, slide: 0, M: A.clone(), valid: true,
     planeOffset: hit.point.clone().sub(new THREE.Vector3().setFromMatrixPosition(A)), plane: new THREE.Plane().setFromNormalAndCoplanarPoint(vp.camera.getWorldDirection(new THREE.Vector3()).negate(), hit.point) };
   // parts these are already inside (put there with Option) don't block the move, so they can be pulled back out
   drag.noCollide = new Set();
@@ -422,8 +490,7 @@ function updateDrag(ev) {
     const p = new THREE.Vector3();
     if (!rayFrom(ev).ray.intersectPlane(drag.plane, p)) return;
     const st = app.settings.step / 2;
-    const pos = p.sub(drag.planeOffset);
-    const p0 = new THREE.Vector3().fromArray(drag.start.get(drag.anchor.uid), 12);
+    const p0 = new THREE.Vector3().fromArray(drag.start.get(drag.anchor.uid), 12), pos = within(p.sub(drag.planeOffset), p0.length());
     pos.sub(p0); pos.set(Math.round(pos.x / st) * st, Math.round(pos.y / st) * st, Math.round(pos.z / st) * st).add(p0);
     const M = new THREE.Matrix4().compose(pos, drag.q, new THREE.Vector3(1, 1, 1));
     res = { M, valid: overlapOk || !groupHits(drag.items, M, hitSet(drag.uids, drag.noCollide)), free: true, step: st };
@@ -438,7 +505,8 @@ function updateDrag(ev) {
     mesh.matrix.multiplyMatrices(drag.M, it.rel); mesh.matrixWorldNeedsUpdate = true;
     applyLook(mesh, doc.parts.get(it.uid), res.valid ? null : 'r');
   }
-  showRings(res.hit, drag.items[0].def.conn[drag.grabConn]?.t, res.snap, drag.uids);
+  tellJoined(drag, res, drag.items, drag.uids);
+  showRings(res.hit, drag.items[0].def.conn[drag.grabConn]?.t, res.snap, drag.uids, drag.joined);
   vp.needsRender = true;
 }
 function endDrag() {
@@ -493,6 +561,7 @@ function initGizmo() {
   });
   tc.addEventListener('objectChange', () => {
     if (!gizmoStart) return;
+    if (tc.mode === 'translate') within(pivot.position, new THREE.Vector3().setFromMatrixPosition(gizmoStart.pivot).length());
     pivot.updateMatrix();
     let delta = pivot.matrix.clone().multiply(gizmoStart.pivot.clone().invert());
     if (!optionDown) {
@@ -548,6 +617,12 @@ export function attachGizmo() {
   vp.needsRender = true;
 }
 function detachGizmo() { if (tc) tc.detach(); }
+/** Where the tips of the move arrows are, in the world: anything else drawn there would be in their way. */
+export function arrowTips() {
+  if (!tc?.object || tc.mode !== 'translate') return []; const c = tc.camera, p = pivot.position;
+  const f = c.isOrthographicCamera ? (c.top - c.bottom) / c.zoom : p.distanceTo(c.position) * Math.min((1.9 * Math.tan((Math.PI * c.fov) / 360)) / c.zoom, 7), r = (f * tc.size * 0.55) / 4;
+  return [0, 1, 2].flatMap((k) => [r, -r].map((x) => p.clone().setComponent(k, p.getComponent(k) + x)));
+}
 export function setGizmoMode(m) { app.settings.gizmo = m; attachGizmo(); appEmit('settings'); }
 
 // ---------------- transforms on the selection ----------------
@@ -604,19 +679,19 @@ export function slideSelection(dir) {
 export function deleteSelection() {
   const parts = selectedParts().filter((p) => !isPartLocked(p)); if (!parts.length) return;
   checkpoint('Delete'); removeParts(parts.map((p) => p.uid)); vp.selected.clear(); syncScene(); emit('edit'); afterSelection();
-  toast(`Deleted ${parts.length} part${parts.length > 1 ? 's' : ''}`);
+  toast(`Deleted ${count(parts.length)}`);
 }
 
 export function copySelection() {
   const parts = selectedParts(); if (!parts.length) return null;
   const A = new THREE.Matrix4().fromArray(parts[0].m); const Ainv = A.clone().invert();
   const q = new THREE.Quaternion(); A.decompose(new THREE.Vector3(), q, new THREE.Vector3());
-  app.clipboard = { q, items: parts.map((p) => ({ type: p.type, color: p.color, folder: p.folder, rel: Ainv.clone().multiply(new THREE.Matrix4().fromArray(p.m)) })) };
+  app.clipboard = { q, items: parts.map((p) => ({ type: p.type, color: p.color, folder: p.folder, rel: Ainv.clone().multiply(new THREE.Matrix4().fromArray(p.m)), was: p.uid })), bands: bandsOn(parts.map((p) => p.uid)) };
   return app.clipboard;
 }
 export function pasteClipboard(ev) {
   const c = app.clipboard; if (!c) return;
-  startPlacement(c.items.map((it) => ({ ...it, rel: it.rel.clone() })), { q: c.q, event: ev || lastEv, label: 'Paste' });
+  startPlacement(c.items.map((it) => ({ ...it, folder: doc.folders.has(it.folder) ? it.folder : null, rel: it.rel.clone() })), { bands: c.bands, q: c.q, event: ev || lastEv, label: 'Paste' });
 }
 export function duplicateSelection() { if (copySelection()) pasteClipboard(lastEv); }
 
@@ -637,7 +712,7 @@ export function initInteraction() {
   window.addEventListener('keydown', trackOption, true); window.addEventListener('keyup', trackOption, true);
   window.addEventListener('blur', () => { if (optionDown) { optionDown = false; optionChanged(false); } });
   window.addEventListener('wheel', onWheelTurn, { capture: true, passive: false });
-  dom.addEventListener('pointerleave', () => { if (place) { place.ghost.visible = false; clearRings(); setSnapTarget(null); vp.needsRender = true; } });
+  dom.addEventListener('pointerleave', () => { overEv = null; if (place) { place.ghost.visible = false; clearRings(); setSnapTarget(null); vp.needsRender = true; } });
   vp.controls.addEventListener('change', layoutRings); // zooming keeps the rings their on-screen size
 }
 
@@ -647,7 +722,7 @@ function onDown(ev) {
   closeMenu();
   if (tc && tc.dragging) return;
   if (tc && tc.axis !== null && tc.object) return; // gizmo hovered
-  const hit = pickPart(ev);
+  const hit = pickSolid(ev);
   down = { ev, hit, button: ev.button, x: ev.clientX, y: ev.clientY, moved: false, t: performance.now() };
   if (app.mode === 'place') {
     vp.controls.enabled = ev.button !== 0; // left = place; right/middle still orbit/pan
@@ -655,16 +730,29 @@ function onDown(ev) {
   }
   if (ev.button === 0 && hit && !ev.shiftKey && !isPartLocked(doc.parts.get(hit.uid))) {
     vp.controls.enabled = false; // dragging a part, not orbiting
-    if (!vp.selected.has(hit.uid)) select([hit.uid], modKey(ev));
+    if (!vp.selected.has(hit.uid)) { select([hit.uid], modKey(ev)); down.added = modKey(ev); } // letting go must not take it out again
   } else if (ev.button === 0 && ev.shiftKey && !hit) {
     vp.controls.enabled = false; // box select
   } else vp.controls.enabled = true;
 }
 
+/** What the pointer is on. A beam is a third holes: with nothing else behind it, a hole counts as the part it is in. */
+function pickSolid(ev) {
+  const hit = pickPart(ev); if (hit || vp.clipPlanes.length) return hit;
+  const { ray } = rayFrom(ev), v = new THREE.Vector3(); let best = null;
+  for (const p of doc.parts.values()) {
+    const m = vp.meshes.get(p.uid), b = m?.visible && m.userData.lookKey?.slice(-1) !== 'x' && worldBoxOf(p); if (!b || !ray.intersectsBox(b)) continue;
+    for (const c of partConn(p)) {
+      if ((c.t !== 'H' && c.t !== 'A') || Math.abs(c.a.dot(ray.direction)) < 0.4 || ray.distanceSqToPoint(c.p) > 6.5) continue;
+      const d = v.subVectors(c.p, ray.origin).dot(ray.direction); if (d > 0 && (!best || d < best.distance)) best = { uid: p.uid, point: c.p.clone(), normal: c.a.clone().multiplyScalar(c.a.dot(ray.direction) > 0 ? -1 : 1), object: m, distance: d };
+    }
+  }
+  return best;
+}
 let hoverRaf = 0;
 function onMove(ev) {
   if (app.mode === 'code') return;
-  optionDown = ev.altKey;
+  optionDown = ev.altKey; overEv = ev.target === vp.renderer.domElement ? ev : null;
   if (ev.target !== vp.renderer.domElement && !down && !drag) return;
   if (app.mode === 'place') { if (ev.target === vp.renderer.domElement) queueMove(ev, updatePlacement); return; }
   if (down && !down.moved && Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 5) {
@@ -681,7 +769,7 @@ function onMove(ev) {
   if (!down && ev.target === vp.renderer.domElement) {
     cancelAnimationFrame(hoverRaf);
     hoverRaf = requestAnimationFrame(() => {
-      const h = pickPart(ev); const u = h ? h.uid : null;
+      const h = pickSolid(ev); const u = h ? h.uid : null;
       if (u !== vp.hover) {
         const old = vp.hover; vp.hover = u;
         for (const x of [old, u]) if (x) { const m = vp.meshes.get(x), p = doc.parts.get(x); if (m && p) applyLook(m, p); }
@@ -696,8 +784,12 @@ function onUp(ev) {
   const d = down; down = null;
   vp.controls.enabled = true;
   if (!d) return;
+  if (Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 5) d.moved = true; // moves aren't counted while placing: a right-drag pans
   if (app.mode === 'place') {
-    if (d.button === 0 && ev.target === vp.renderer.domElement) commitPlacement(ev.shiftKey);
+    if (d.button === 0 && ev.target === vp.renderer.domElement) {
+      if (!place.ghost.visible || lastEv?.clientX !== ev.clientX || lastEv?.clientY !== ev.clientY) { pendingMove = null; updatePlacement(ev); } // a tap comes without moves
+      commitPlacement(ev.shiftKey);
+    }
     else if (d.button === 2 && !d.moved) cancelPlacement();
     return;
   }
@@ -714,7 +806,7 @@ function onUp(ev) {
   }
   if (d.moved) return;
   if (d.button === 0) {
-    if (d.hit) { if (ev.shiftKey || modKey(ev)) toggleSelect(d.hit.uid); else select([d.hit.uid]); }
+    if (d.hit) { if (d.added) return; if (ev.shiftKey || modKey(ev)) toggleSelect(d.hit.uid); else select([d.hit.uid]); }
     else if (!ev.shiftKey) clearSelection();
   } else if (d.button === 2) {
     if (d.hit && !vp.selected.has(d.hit.uid)) select([d.hit.uid]);
@@ -723,7 +815,7 @@ function onUp(ev) {
 }
 function onDbl(ev) {
   if (app.mode !== 'idle') return;
-  const h = pickPart(ev); if (!h) return;
+  const h = pickSolid(ev); if (!h) return;
   select([...connectedComponent([h.uid])]);
   toast(`Selected ${vp.selected.size} connected parts`);
 }
@@ -739,24 +831,26 @@ function camAxes() {
 
 export const shortcuts = []; // filled by ui.js for help display
 function onKey(ev) {
-  if (app.mode === 'code') return;
+  if (app.mode === 'code' || document.querySelector('.modal-back')) return; // keys belong to the open box, not the robot behind it
   const t = ev.target;
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-  const k = ev.key; const mod = modKey(ev);
-  const sh = ev.shiftKey; const dir = sh ? -1 : 1;
+  const sh = ev.shiftKey; const mod = modKey(ev);
+  const k = ev.key.length === 1 && !sh ? ev.key.toLowerCase() : ev.key; // Caps Lock is not Shift
+  const dir = sh ? -1 : 1;
   const handled = () => { ev.preventDefault(); ev.stopPropagation(); };
   // placement mode keys
   if (app.mode === 'place' && place) {
     if (k === 'Escape') { cancelPlacement(); return handled(); }
     if (k === 'r' || k === 'R') { turnPlacing(dir); return handled(); }
     if (k === 'f' || k === 'F') { flipPlacing(); return handled(); }
+    if ((k === 's' || k === 'S') && !mod) { swingArm(); return handled(); }
     if (k === 'x' || k === 'X') { rotatePlacing(new THREE.Vector3(1, 0, 0), dir); return handled(); }
     if (k === 'y' || k === 'Y') { rotatePlacing(new THREE.Vector3(0, 1, 0), dir); return handled(); }
     if (k === 'z' || k === 'Z') { if (!mod) { rotatePlacing(new THREE.Vector3(0, 0, 1), dir); return handled(); } }
     if (k === ',' || k === '<') { place.slide--; if (lastEv) updatePlacement(lastEv); return handled(); }
     if (k === '.' || k === '>') { place.slide++; if (lastEv) updatePlacement(lastEv); return handled(); }
     if (k === 'Tab') {
-      const def = place.items[0].def; if (def.conn.length) { place.grabConn = (place.grabConn + 1) % def.conn.length; place.slide = 0; if (lastEv) updatePlacement(lastEv); }
+      nextHole(dir);
       return handled();
     }
   }
@@ -769,11 +863,11 @@ function onKey(ev) {
   if (mod && (k === 'z' || k === 'Z')) { const l = sh ? redo() : undo(); if (l) { syncScene(); afterSelection(); toast((sh ? 'Redo: ' : 'Undo: ') + l); } return handled(); }
   if (mod && (k === 'y')) { const l = redo(); if (l) { syncScene(); afterSelection(); toast('Redo: ' + l); } return handled(); }
   if (mod && k === 'd') { duplicateSelection(); return handled(); }
-  if (mod && k === 'c') { if (copySelection()) toast(`Copied ${app.clipboard.items.length} part(s)`); return handled(); }
+  if (mod && k === 'c') { if (copySelection()) toast(`Copied ${count(app.clipboard.items.length)}`); return handled(); }
   if (mod && k === 'v') { pasteClipboard(); return handled(); }
   if (mod && k === 'a') { select([...doc.parts.values()].filter(isPartVisible).map((p) => p.uid)); return handled(); }
   if (mod) return; // leave other shortcuts (save/open, etc.) to ui.js
-  if (k === 'Escape') { clearSelection(); return handled(); }
+  if (k === 'Escape') { cancelPlacement(); if (vp.selected.size) clearSelection(); else appEmit('escape'); return handled(); } // a part may still be loading
   if (k === 'Delete' || k === 'Backspace') { deleteSelection(); return handled(); }
   if (vp.selected.size) {
     if (k === 'r' || k === 'R') { rotateSelection(new THREE.Vector3(0, 0, 1), 90 * dir); return handled(); }
@@ -805,7 +899,7 @@ function onKey(ev) {
 export function hideSelection() {
   const parts = selectedParts(); if (!parts.length) return;
   checkpoint('Hide'); for (const p of parts) p.hidden = true; vp.selected.clear(); syncScene(); emit('edit'); afterSelection();
-  toast(`Hid ${parts.length} part(s) — Shift+H shows all`);
+  toast(`Hid ${count(parts.length)} — Shift+H shows all`);
 }
 export function showAll() {
   checkpoint('Show all'); for (const p of doc.parts.values()) p.hidden = false; for (const f of doc.folders.values()) f.hidden = false;

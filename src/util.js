@@ -86,6 +86,7 @@ export const CUBE_ROTS = (() => {
 export function quatAngle(a, b) { return 2 * Math.acos(Math.min(1, Math.abs(a.dot(b)))); }
 
 export function download(name, data, mime = 'application/octet-stream') {
+  name = name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '') || 'robot';
   // Native app bridge (VIQCAD.app) or a normal browser download
   const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data instanceof Uint8Array ? data : new Uint8Array(data);
   const nat = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.native;
@@ -108,6 +109,9 @@ export function pickFile(accept) {
     inp.click();
   });
 }
+
+/** "1 part", "12 parts" */
+export const count = (n, what = 'part') => `${n} ${what}${n === 1 ? '' : 's'}`;
 
 export const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 export const modKey = (e) => (isMac ? e.metaKey : e.ctrlKey);

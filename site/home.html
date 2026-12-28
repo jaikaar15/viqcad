@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VIQCAD: build and program VEX IQ robots in 3D</title>
+<link rel="stylesheet" href="home.css">
+</head>
+<body>
+<a class="skip" href="#inside">Skip the film</a>
+<header class="top" id="top">
+  <a class="mark" href="/" aria-label="VIQCAD home"><svg viewBox="-50 -50 100 100" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="7" stroke-linecap="round"><circle r="42"/><circle r="9"/><path d="M0-9V-42M0 9V42M7.8-4.5 36.4-21M-7.8 4.5-36.4 21M7.8 4.5 36.4 21M-7.8-4.5-36.4-21"/></g></svg><span>VIQCAD</span></a>
+  <nav aria-label="Main">
+    <a href="library">Library</a>
+    <a href="https://github.com/jaikaar15/viqcad/releases/latest" rel="noopener">Mac app</a>
+    <a class="go" href="build">Open the builder</a>
+  </nav>
+</header>
+
+<main>
+<div class="film" id="film">
+  <canvas id="sea" aria-hidden="true"></canvas>
+  <div class="words">
+  <section class="act" data-act="0">
+    <div class="stick"><div class="say">
+      <h1>Every robot starts as a&nbsp;drawing.</h1>
+      <p>VIQCAD is a free 3D builder for VEX IQ robots. Put one together, run its motors, write its code, and find out what works before your next practice.</p>
+      <p class="acts"><a class="go big" href="build">Open the builder</a><span class="hint" id="hint">or draw in the sand first</span></p>
+    </div></div>
+  </section>
+  <section class="act" data-act="1">
+    <div class="stick"><div class="say">
+      <h2>Give it a&nbsp;shape.</h2>
+      <p>Real parts at real size. Pins find their holes, shafts find their gears, and everything lands where it would on your table.</p>
+    </div></div>
+  </section>
+  <section class="act" data-act="2">
+    <div class="stick"><div class="say">
+      <h2>Put it together.</h2>
+      <p>Build it part by part, then hand your team the instructions. VIQCAD works out the steps from your robot.</p>
+    </div></div>
+  </section>
+  <section class="act" data-act="3">
+    <div class="stick"><div class="say">
+      <h2>Make it&nbsp;move.</h2>
+      <p>Press Run. Gears, chains, lifts and differentials turn at their true speeds, and if something jams it tells you which part and why.</p>
+    </div></div>
+  </section>
+  <section class="act last" data-act="4">
+    <div class="stick"><div class="say">
+      <h2>Then let it draw.</h2>
+      <p>Program it with blocks or Python and watch your own robot drive the field.</p>
+    </div></div>
+  </section>
+  </div>
+</div>
+
+<div class="paper" id="inside">
+  <section class="plates">
+    <h2>This is the real thing.</h2>
+    <figure class="plate wide"><img src="img/build.jpg" width="1600" height="1000" alt="The VIQCAD builder with a four-wheel robot open: parts on the left, the robot in the middle, its modules on the right." loading="lazy"><figcaption><b>Build.</b> Every beam, plate, gear and wheel, with shading that shows you exactly what touches what.</figcaption></figure>
+    <figure class="plate"><img src="img/run.jpg" width="1200" height="900" alt="The Run motors panel beside the robot, listing the speed of every gear." loading="lazy"><figcaption><b>Run.</b> Set a motor’s speed and see everything it drives, right down to the last gear.</figcaption></figure>
+    <figure class="plate"><img src="img/code.jpg" width="1200" height="900" alt="Code mode: blocks on the left, the robot on this season’s field on the right." loading="lazy"><figcaption><b>Code.</b> Blocks, Python and flowcharts of the same program, on this season’s field.</figcaption></figure>
+  </section>
+
+  <section class="shelf">
+    <div class="shelf-head"><h2>Start from someone’s good&nbsp;idea.</h2><p>Open a lift, a claw or a gearbox from the library, take it apart and make it your own. Share one back when you’re proud of it.</p><a class="line" href="library">Browse the library</a></div>
+    <div class="cards" id="cards"></div>
+  </section>
+
+  <section class="facts">
+    <dl>
+      <div><dt>Free</dt><dd>All of it. You can read the code on GitHub.</dd></div>
+      <div><dt>No account</dt><dd>Nothing to sign up for. Your robots stay in your browser and in files you save, unless you share one.</dd></div>
+      <div><dt>Bring your files</dt><dd>Opens STEP and LDraw, so work from SnapCAD comes along.</dd></div>
+    </dl>
+  </section>
+
+  <section class="end">
+    <h2>Your turn.</h2>
+    <a class="go big dark" href="build">Open the builder</a>
+  </section>
+  <footer>
+    <p>VIQCAD isn’t made or endorsed by VEX Robotics. VEX and VEX IQ are trademarks of Innovation First, Inc.</p>
+    <p><a href="https://github.com/jaikaar15/viqcad" rel="noopener">Source on GitHub</a></p>
+  </footer>
+</div>
+</main>
+<script src="home.js" defer></script>
+</body>
+</html>

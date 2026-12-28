@@ -60,28 +60,8 @@ export function readRobot() {
   // the CAD "Front" view looks at the -Y side, so that side is the front unless the person flips it
   if (fwd.y > 0.01 || (Math.abs(fwd.y) <= 0.01 && fwd.x < 0)) fwd.negate();
 
-  const coupling = couplings(model);
-  return { model, nm, wheels, ground, fwd, coupling, sensors: readSensors(model), parts: model.parts.length };
-}
-
-/** Motors that turn each other through gears, chains or a shared shaft: groups of {m, k} with speed(m) = k * speed. */
-function couplings(model) {
-  const nm = model.nm; const link = Array.from({ length: nm }, () => []);
-  for (const c of model.constraints) {
-    if (c.linkage) continue;
-    for (const r of c.rows) {
-      const nz = []; for (let m = 0; m < nm; m++) if (Math.abs(r[m]) > c.tol[m]) nz.push(m);
-      if (nz.length !== 2) continue; const [a, b] = nz; if (link[a].some((l) => l.to === b)) continue;
-      const k = -r[a] / r[b]; link[a].push({ to: b, k }); link[b].push({ to: a, k: 1 / k });
-    }
-  }
-  const seen = new Set(), groups = [];
-  for (let m = 0; m < nm; m++) {
-    if (seen.has(m)) continue; const g = [{ m, k: 1 }]; seen.add(m);
-    for (let i = 0; i < g.length; i++) for (const l of link[g[i].m]) if (!seen.has(l.to)) { seen.add(l.to); g.push({ m: l.to, k: g[i].k * l.k }); }
-    groups.push(g);
-  }
-  return groups;
+  // coupling: motors that turn each other through gears, chains or a shared shaft: groups of {m, k} with speed(m) = k * speed
+  return { model, nm, wheels, ground, fwd, coupling: model.groups, sensors: readSensors(model), parts: model.parts.length };
 }
 
 function readSensors(model) {
@@ -102,12 +82,13 @@ export function ensureCode() {
   return c;
 }
 
-const clean = (s) => { let n = String(s || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24); if (/^\d/.test(n)) n = 'm_' + n; return n; };
+const clean = (s) => { let n = String(s || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24).replace(/_+$/, ''); if (/^\d/.test(n)) n = 'm_' + n; return n; };
 /** The folder most of the parts this motor moves are in ("Intake", "Arm") makes a better name than "motor_5". */
 function nameFromFolder(R, members) {
+  // the shafts, gears and arms the motors turn themselves; what those carry around only counts when there's nothing else
   const count = new Map(); const add = (u) => { const f = doc.parts.get(u)?.folder; if (f) count.set(f, (count.get(f) || 0) + 1); };
-  for (const [c, om] of R.model.omegaOf) if (members.some((m) => om[m].length() > 1e-6)) R.model.clusters.get(c).parts.forEach(add);
-  if (R.model.link && members.length) for (const c of R.model.link.F) R.model.clusters.get(c)?.parts.forEach(add);
+  const near = [], far = []; for (const m of members) for (const { cid } of R.model.flow(m)) (R.model.linked.has(cid) ? far : near).push(cid);
+  for (const list of [near, far]) { if (!count.size) for (const cid of new Set(list)) R.model.clusters.get(cid).parts.forEach(add); }
   const top = [...count].sort((a, b) => b[1] - a[1])[0]; if (!top) return null;
   const n = clean(doc.folders.get(top[0])?.name); return n && n.length > 1 && !/^(module|imported|untitled|folder|part|robot|new|drive|base|chassis|left|right)/.test(n) ? n : null;
 }
@@ -138,6 +119,8 @@ export function devicesOf(R, code) {
     if (!(s.every((x) => x > 8) || s.every((x) => x < -8)) || !(f.every((x) => x > 0) || f.every((x) => x < 0))) continue;
     side[m] = s[0] > 0 ? 'left' : 'right'; flips[m] = f[0] < 0; per[m] = Math.abs(f[0]) * 2 * Math.PI;
   }
+  // a motor geared to one that drives a side drives that side too
+  for (const g of R.coupling) { const q = g.find((x) => side[x.m]); if (q && !g.some((x) => side[x.m] && side[x.m] !== side[q.m])) for (const x of g) if (!side[x.m]) { side[x.m] = side[q.m]; flips[x.m] = flips[q.m] !== (x.k * q.k < 0); per[x.m] = per[q.m] * Math.abs(q.k / x.k); } }
   const L = side.map((s, m) => (s === 'left' ? m : -1)).filter((m) => m >= 0), Rt = side.map((s, m) => (s === 'right' ? m : -1)).filter((m) => m >= 0);
   const hasDrive = L.length > 0 && Rt.length > 0 && code.drivetrain !== false;
 

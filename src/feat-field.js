@@ -74,7 +74,7 @@ const isOn = () => !!(vp.fieldGroup && vp.fieldGroup.visible);
 export function init() {
   registerElements();
   window.dispatchEvent(new Event('cad-catalog'));
-  features.toggleField = () => setField(!isOn()).then(() => toast(isOn() ? 'Competition field on — click a part, then click on the field to place it' : 'Field hidden', 'info', 2200));
+  features.toggleField = () => setField(!isOn()).then(() => toast(isOn() ? (features.codeOpen() ? 'Competition field on' : 'Competition field on — click a part, then click on the field to place it') : 'Field hidden', 'info', 2200));
   let saved = null; try { saved = localStorage.getItem(KEY); } catch (e) { /* ignore */ }
   if (saved === '1') setField(true, { frame: false });
   window.cadMech = Object.assign(window.cadMech || {}, { setField, fieldOn: isOn });

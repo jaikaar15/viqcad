@@ -4,13 +4,13 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { OutlinePass } from 'three/examples/jsm/postprocessing/OutlinePass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
 import { doc, isPartVisible } from './doc.js';
 import { loadDef, getDefSync, byId } from './library.js';
 import { colorHex } from './util.js';
+import { aoUniforms, useAO, contactMaterial, updateVolume, volumeLate, volumeBox, wantBake, bakeSome, bakesWaiting } from './ao.js';
 
 export const vp = {
   renderer: null, scene: null, camera: null, persp: null, ortho: null, controls: null, composer: null,
@@ -42,7 +42,7 @@ export function partMaterial(color, state = 'n') {
   if (state === 'r') Object.assign(opts, { transparent: true, opacity: 0.55, color: new THREE.Color('#ff3b3b'), emissive: new THREE.Color('#ff1a1a'), emissiveIntensity: 0.35 });
   if (state === 'h') Object.assign(opts, { emissive: new THREE.Color('#ffffff'), emissiveIntensity: 0.12 });
   if (state === 'x') Object.assign(opts, { transparent: true, opacity: 0.12, depthWrite: false }); // x-ray / isolate background
-  m = new THREE.MeshPhysicalMaterial(opts);
+  m = useAO(new THREE.MeshPhysicalMaterial(opts));
   m.clippingPlanes = vp.clipPlanes;
   m.clipShadows = true;
   m.side = THREE.FrontSide;
@@ -64,7 +64,7 @@ export function initViewport(container) {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
-  // the AO pass and the floor reflection render the scene again; without this each of them redrew the shadow map too
+  // the floor reflection and the outline render the scene again; without this each of them redrew the shadow map too
   renderer.shadowMap.autoUpdate = false;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.05;
@@ -113,7 +113,10 @@ export function initViewport(container) {
   // shadow catcher: only darkens, so shadows read clearly whatever the ambient light
   const catcher = new THREE.Mesh(new THREE.CircleGeometry(1, 64), new THREE.ShadowMaterial({ color: 0x000000, opacity: 0.55, transparent: true, depthWrite: false }));
   catcher.receiveShadow = true; catcher.renderOrder = -1.5; catcher.userData.ground = true; catcher.position.z = 0.01; catcher.scale.set(2500, 2500, 1);
-  scene.add(ground, catcher); vp.ground = ground; vp.catcher = catcher;
+  // and the soft dark patch right under the parts
+  const contact = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), contactMaterial());
+  contact.renderOrder = -1.4; contact.userData.ground = true; contact.position.z = 0.02;
+  scene.add(ground, catcher, contact); vp.ground = ground; vp.catcher = catcher; vp.contact = contact;
   vp.grid = gridMesh(); scene.add(vp.grid);
 
   scene.add(vp.partsGroup, vp.extraGroup, vp.ghostGroup, vp.overlay);
@@ -121,20 +124,12 @@ export function initViewport(container) {
   // post-processing
   const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
   composer.addPass(new RenderPass(scene, persp));
-  const gtao = new GTAOPass(scene, persp, 1, 1);
-  gtao.output = GTAOPass.OUTPUT.Default;
-  gtao.blendIntensity = 1.0;
-  // thickness matches the radius: a thinner one threw away most occluders, so the AO barely showed
-  gtao.updateGtaoMaterial({ radius: 14, distanceExponent: 1.4, thickness: 14, scale: 1.3, samples: 12, distanceFallOff: 1.0 });
-  gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 8 });
-  fastAO(gtao);
-  composer.addPass(gtao);
   const outline = new OutlinePass(new THREE.Vector2(1, 1), scene, persp);
   outline.edgeStrength = 4; outline.edgeGlow = 0; outline.edgeThickness = 1.2; outline.pulsePeriod = 0;
   outline.visibleEdgeColor.set('#ffc21a'); outline.hiddenEdgeColor.set('#a8790a');
   composer.addPass(outline);
   composer.addPass(new OutputPass());
-  vp.composer = composer; vp.gtao = gtao; vp.outline = outline; vp.renderPass = composer.passes[0];
+  vp.composer = composer; vp.outline = outline; vp.renderPass = composer.passes[0];
 
   const ro = new ResizeObserver(() => resize()); ro.observe(container);
   resize();
@@ -152,14 +147,15 @@ const FLOOR_SHADER = {
     void main(){ vUv = textureMatrix * vec4(position, 1.0); vLocal = position.xy; vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
   fragmentShader: `uniform sampler2D tDiffuse; uniform vec3 floorColor; uniform float strength; uniform vec2 texel;
     varying vec4 vUv; varying vec2 vLocal; varying vec3 vWorld;
+    // now and then a point of the reflection comes out as not-a-number, and blurring it would spread a black cross
+    vec3 seen(vec2 uv){ vec3 c = texture2D(tDiffuse, uv).rgb; uvec3 b = floatBitsToUint(c) & 0x7f800000u; return b.x == 0x7f800000u || b.y == 0x7f800000u || b.z == 0x7f800000u ? vec3(0.0) : c; }
     void main(){
       float fade = 1.0 - smoothstep(0.3, 1.0, length(vLocal));
       vec3 refl = vec3(0.0);
       if (strength > 0.0) {
         vec2 uv = vUv.xy / vUv.w; vec2 t = texel * 1.6;
-        refl = texture2D(tDiffuse, uv).rgb * 0.36
-          + (texture2D(tDiffuse, uv + vec2(t.x, 0.0)).rgb + texture2D(tDiffuse, uv - vec2(t.x, 0.0)).rgb
-          +  texture2D(tDiffuse, uv + vec2(0.0, t.y)).rgb + texture2D(tDiffuse, uv - vec2(0.0, t.y)).rgb) * 0.16;
+        refl = seen(uv) * 0.36
+          + (seen(uv + vec2(t.x, 0.0)) + seen(uv - vec2(t.x, 0.0)) + seen(uv + vec2(0.0, t.y)) + seen(uv - vec2(0.0, t.y))) * 0.16;
       }
       vec3 V = normalize(cameraPosition - vWorld);
       float fres = 0.45 + 0.55 * pow(1.0 - clamp(abs(V.z), 0.0, 1.0), 3.0);
@@ -173,7 +169,7 @@ function makeFloor() {
   const reflect = f.onBeforeRender; let lastFrame = -1;
   const keep = () => [vp.partsGroup, vp.ghostGroup, vp.fieldGroup]; // not extraGroup: tool markers and previews live there
   f.onBeforeRender = function (renderer, scene, camera, ...rest) {
-    // once per frame (the AO and outline passes render the scene again), only when switched on
+    // once per frame (the outline pass renders the scene again), only when switched on
     if (!vp.settings.reflections || vp.fast || frameNo === lastFrame) return;
     lastFrame = frameNo;
     const hidden = [];
@@ -258,9 +254,9 @@ function loop() {
   render();
   renderCube();
 }
-// While the view or a part is moving, frames skip the two costly extras (ambient occlusion and the floor reflection,
-// each a full extra pass over every triangle); a moment after things stop, one full-quality frame is drawn.
-let fastUntil = 0, settleTimer = 0;
+// While the view or a part is moving, frames skip the costly extra (the floor reflection, a full extra pass over every
+// triangle); a moment after things stop, one full-quality frame is drawn. Ambient occlusion is baked (ao.js), so it stays.
+let fastUntil = 0, settleTimer = 0, lateTimer = 0;
 export function markInteractive(ms = 160) {
   fastUntil = performance.now() + ms;
   clearTimeout(settleTimer);
@@ -269,60 +265,23 @@ export function markInteractive(ms = 160) {
 export function render(opts = {}) {
   const s = vp.settings;
   vp.fast = !opts.full && performance.now() < fastUntil; // pictures and snapshots always get the full look
-  vp.gtao.enabled = s.ao && !vp.fast;
+  if (s.ao) {
+    if (bakeSome(vp.renderer, opts.full ? Infinity : 6) && bakesWaiting()) vp.needsRender = true;
+    updateVolume(vp.meshes.values(), opts.full);
+    if (volumeLate()) { clearTimeout(lateTimer); lateTimer = setTimeout(() => { vp.needsRender = true; }, 200); }
+  }
   vp.renderer.shadowMap.needsUpdate = true; // once per frame, in the first scene pass
   vp.outline.enabled = s.outline && vp.outline.selectedObjects.length > 0;
   vp.renderer.shadowMap.enabled = s.shadows; vp.key.castShadow = s.shadows;
   vp.grid.visible = s.grid; vp.ground.visible = true; vp.catcher.visible = s.shadows;
   frameNo++; vp.ground.material.uniforms.strength.value = s.reflections && !vp.fast ? 0.32 : 0;
   placeKeyLight();
-  vp.composer.render();
+  vp.partsGroup.updateWorldMatrix(true, false); aoUniforms.aoTo.value.copy(vp.partsGroup.matrixWorld).invert();
+  const vb = volumeBox(), sz = vb.getSize(_kd).length(); vb.getCenter(vp.contact.position).applyMatrix4(vp.partsGroup.matrixWorld); vp.contact.position.z = 0.02; vp.contact.scale.set(sz * 1.6, sz * 1.6, 1);
+  aoUniforms.aoOn.value = s.ao ? 1 : 0; aoUniforms.aoSelf.value = s.ao ? 1 : 0; vp.contact.visible = s.ao && s.shadows && !vp.clipPlanes.length;
+  try { vp.composer.render(); } finally { aoUniforms.aoOn.value = 0; aoUniforms.aoSelf.value = 1; }   // thumbnails and the instructions: each part's own shading only
 }
 export const requestRender = () => (vp.needsRender = true);
-
-// Ambient occlusion, made cheap:
-// - its depth/normal buffer, the AO itself and its denoise run at half the canvas size (AO is soft by nature;
-//   the blend onto the full-size picture is bilinear), a quarter of the pixels;
-// - the result is kept and reused while nothing that shapes it has changed (camera, and the position, shape and
-//   visibility of every mesh), so hover, selection and outline redraws only re-blend it instead of recomputing it.
-function fastAO(gtao) {
-  const setSize = gtao.setSize.bind(gtao);
-  gtao.setSize = (w, h) => { setSize(Math.max(1, Math.ceil(w / 2)), Math.max(1, Math.ceil(h / 2))); gtao.aoValid = false; };
-  const updG = gtao.updateGtaoMaterial.bind(gtao), updP = gtao.updatePdMaterial.bind(gtao);
-  gtao.updateGtaoMaterial = (p) => { updG(p); gtao.aoValid = false; };
-  gtao.updatePdMaterial = (p) => { updP(p); gtao.aoValid = false; };
-  let sig = new Float64Array(0), next = new Float64Array(1024), skip = false;
-  const signature = () => {
-    let n = 0;
-    const put = (v) => { if (n === next.length) { const g = new Float64Array(n * 2); g.set(next); next = g; } next[n++] = v; };
-    const cam = gtao.camera;
-    for (const v of cam.matrixWorld.elements) put(v);
-    for (const v of cam.projectionMatrix.elements) put(v);
-    for (const p of vp.clipPlanes) { put(p.normal.x); put(p.normal.y); put(p.normal.z); put(p.constant); }
-    gtao.scene.traverseVisible((o) => {
-      if (!o.isMesh) return;
-      put(o.id); put(o.geometry.id); put(o.geometry.attributes.position?.version ?? 0);
-      if (o.isInstancedMesh) { put(o.count); put(o.instanceMatrix.version); }
-      for (const v of o.matrixWorld.elements) put(v);
-    });
-    return n;
-  };
-  const render = gtao.render.bind(gtao);
-  gtao.render = (renderer, writeBuffer, readBuffer, dt, mask) => {
-    const n = signature();                     // matrices are current: the scene pass has just drawn
-    let same = gtao.aoValid && n === sig.length;
-    for (let i = 0; same && i < n; i++) same = next[i] === sig[i];
-    if (!same) { if (sig.length !== n) sig = new Float64Array(n); sig.set(next.subarray(0, n)); }
-    skip = same;
-    render(renderer, writeBuffer, readBuffer, dt, mask);
-    skip = false; gtao.aoValid = true;
-  };
-  // while the cached result is good, the three AO-building passes are skipped; the copy and blend still run
-  const renderPass = gtao._renderPass.bind(gtao), renderOverride = gtao._renderOverride.bind(gtao);
-  gtao._renderPass = (r, m, t, ...rest) => { if (skip && (t === gtao.gtaoRenderTarget || t === gtao.pdRenderTarget)) return; renderPass(r, m, t, ...rest); };
-  gtao._renderOverride = (r, m, t, ...rest) => { if (skip && t === gtao.normalRenderTarget) return; renderOverride(r, m, t, ...rest); };
-  gtao.aoValid = false;
-}
 
 // ---------------- sync doc -> meshes ----------------
 // Part types still loading for the scene: each is loaded once, and the scene syncs once when loads finish. (It used to
@@ -337,7 +296,7 @@ export function syncScene() {
     seen.add(p.uid);
     let mesh = vp.meshes.get(p.uid);
     const def = getDefSync(p.type);
-    if (!mesh && def) mesh = createMesh(p, def);
+    if (!mesh && def) { mesh = createMesh(p, def); isolateSet?.add(p.uid); } // a part added while others are see-through is solid
     if (!mesh) {
       if (!sceneLoads.has(p.type)) {
         sceneLoads.add(p.type);
@@ -355,6 +314,7 @@ export function syncScene() {
   vp.needsRender = true;
 }
 function createMesh(p, def) {
+  wantBake(def.geom);
   const mesh = new THREE.Mesh(def.geom, materialsFor(def, p.color ?? defaultColorFor(p.type)));
   mesh.matrixAutoUpdate = false; mesh.castShadow = true; mesh.receiveShadow = true;
   mesh.userData = { uid: p.uid, type: p.type, def };
@@ -410,7 +370,6 @@ export function updateShadowBounds() {
     const gs = Math.max(900, r * 4);
     vp.ground.position.x = c.x; vp.ground.position.y = c.y; vp.ground.scale.set(gs, gs, 1);
     vp.catcher.position.x = c.x; vp.catcher.position.y = c.y; vp.catcher.scale.set(gs, gs, 1);
-    vp.gtao.setSceneClipBox(box.clone().expandByScalar(50));
     vp.needsRender = true;
   }, 60);
 }

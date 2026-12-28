@@ -1,12 +1,12 @@
 // Panels and menus.
 import * as THREE from 'three';
 import { MAC_APP } from './feat-site.js';
-import { el, COLORS, COLOR_NAMES, colorHex, PITCH, HALF, modKey, optKey, onSite, debounce, fmtLen } from './util.js';
+import { el, count, COLORS, COLOR_NAMES, colorHex, PITCH, HALF, modKey, optKey, onSite, debounce, fmtLen } from './util.js';
 import { doc, onChange, emit, checkpoint, addFolder, removeFolder, folderChain, partsInFolder, folderDescendants, canUndo, canRedo, undo, redo, isPartVisible } from './doc.js';
 import { vp, syncScene, fitView, viewFrom, setOrtho, setIsolate, defaultColorFor, requestRender } from './viewport.js';
 import { catalog, byId, searchParts, GROUPS, loadDef, getDefSync, isAvailable, partCount, partsBundled } from './library.js';
 import { thumbFor } from './thumbs.js';
-import { app, onApp, select, clearSelection, selectedParts, startPlacement, cancelPlacement, deleteSelection, duplicateSelection, copySelection, pasteClipboard, hideSelection, showAll, isolateSelection, lockSelection, rotateSelection, moveSelection, setGizmoMode, selectConnected, transformSelection, attachGizmo, slideSelection } from './interact.js';
+import { app, onApp, select, clearSelection, selectedParts, startPlacement, cancelPlacement, dropPlacement, isPlacing, deleteSelection, duplicateSelection, copySelection, pasteClipboard, hideSelection, showAll, isolateSelection, lockSelection, rotateSelection, moveSelection, setGizmoMode, selectConnected, transformSelection, attachGizmo, slideSelection } from './interact.js';
 import { toast, setHint, openMenu, modal, promptText } from './ui-core.js';
 import * as ops from './ops.js';
 import * as files from './files.js';
@@ -32,6 +32,7 @@ function buildTopbar() {
     File: () => [
       { label: 'New robot', key: '', run: files.newDoc },
       { label: 'Open…', key: kb('O'), run: files.openFile },
+      { label: 'Recent robots…', run: () => features.recent() },
       { label: 'Save', key: kb('S'), run: files.saveFile },
       '-',
       { label: 'Import robot into this one…', run: files.importFile },
@@ -45,7 +46,9 @@ function buildTopbar() {
       '-',
       { label: 'Versions…', run: () => features.versions() },
       '-',
-      { label: 'Get VEX parts…', run: () => window.cadParts && window.cadParts.open() },
+      { label: 'Community library', run: () => features.library() },
+      { label: 'Share to the library…', run: () => features.shareToLibrary() },
+      ...(partsBundled() ? [] : ['-', { label: 'Get VEX parts…', run: () => window.cadParts && window.cadParts.open() }]),
     ],
     Edit: () => [
       { label: 'Undo', key: kb('Z'), run: doUndo, disabled: !canUndo() },
@@ -78,12 +81,13 @@ function buildTopbar() {
       { label: (vp.settings.ao ? '✓ ' : '') + 'Ambient occlusion', run: () => { vp.settings.ao = !vp.settings.ao; requestRender(); } },
       { label: (vp.settings.grid ? '✓ ' : '') + 'Grid', run: () => { vp.settings.grid = !vp.settings.grid; requestRender(); } },
       '-',
-      { label: 'Cut-away view', key: '', run: () => features.cutaway() },
+      ...(features.codeOpen() ? [] : [{ label: 'Cut-away view', key: '', run: () => features.cutaway() }]),
       { label: (vp.fieldGroup && vp.fieldGroup.visible ? '✓ ' : '') + 'Competition field', run: () => features.toggleField() },
-      '-',
-      { label: 'Hide selected', key: 'H', run: hideSelection }, { label: 'Isolate selected', key: 'I', run: isolateSelection }, { label: 'Show all', key: '⇧H', run: showAll },
+      ...(features.codeOpen() ? [] : ['-', { label: 'Hide selected', key: 'H', run: hideSelection }, { label: 'Isolate selected', key: 'I', run: isolateSelection }, { label: 'Show all', key: '⇧H', run: showAll }]),
     ],
     Build: () => [
+      { label: 'Pin it for me', key: 'J', run: () => features.pin(), disabled: !vp.selected.size },
+      '-',
       { label: 'Add chain or tank tread…', run: () => features.chain() },
       { label: 'Stretch a rubber band…', run: () => features.band() },
       { label: 'Connect air tubing…', run: () => features.tubing() },
@@ -136,7 +140,7 @@ function buildTopbar() {
   const right = el('div', { class: 'tb-right' },
     el('button', { class: 'icon-btn', title: 'Versions', onclick: () => features.versions(), html: icon('history') }),
     el('button', { class: 'btn ai', title: 'Build with Codex', onclick: () => features.ai() }, el('span', { html: icon('spark') }), 'Codex'),
-    el('button', { class: 'btn primary', onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu([{ label: 'Save robot file (.iqcad)', run: files.saveFile }, { label: 'Export 3D model (.glb)', run: files.exportGLB }, { label: 'Export STL', run: files.exportSTL }, { label: 'Export LDraw (.ldr)', run: files.exportLDraw }, { label: 'Copy robot to clipboard', run: files.copyToClipboard }, '-', { label: 'Take picture…', run: () => features.picture() }, { label: 'Build instructions…', run: () => features.steps() }], r.right - 220, r.bottom + 4); } }, 'Share'));
+    el('button', { class: 'btn primary', onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu([{ label: 'Save robot file (.iqcad)', run: files.saveFile }, { label: 'Share to the library…', run: () => features.shareToLibrary() }, { label: 'Export 3D model (.glb)', run: files.exportGLB }, { label: 'Export STL', run: files.exportSTL }, { label: 'Export LDraw (.ldr)', run: files.exportLDraw }, { label: 'Copy robot to clipboard', run: files.copyToClipboard }, '-', { label: 'Take picture…', run: () => features.picture() }, { label: 'Build instructions…', run: () => features.steps() }], r.right - 220, r.bottom + 4); } }, 'Share'));
   bar.append(left, mid, right);
 }
 function refreshToolbar() {
@@ -153,15 +157,16 @@ export const kb = (k) => (navigator.platform.includes('Mac') ? '⌘' : 'Ctrl+') 
 
 function globalKeys(ev) {
   const t = ev.target; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-  const k = ev.key; const mod = modKey(ev);
+  if (document.querySelector('.modal-back')) return;
+  const k = ev.key.length === 1 && !ev.shiftKey ? ev.key.toLowerCase() : ev.key; const mod = modKey(ev); // Caps Lock is not Shift
   if (mod && k === 'e') { ev.preventDefault(); features.code(); return; }
   if (mod && k === 's') { ev.preventDefault(); files.saveFile(); }
   else if (mod && k === 'o') { ev.preventDefault(); files.openFile(); }
   else if (app.mode === 'code') { if (!mod && k === '?') showShortcuts(); } // the rest are for building
   else if (mod && k === 'g') { ev.preventDefault(); ops.groupSelection(); }
   else if (!mod && k === ' ') { ev.preventDefault(); features.run(); }
-  else if (!mod && (k === 'p' || k === 'P') && app.mode === 'idle') { features.picture(); }
-  else if (!mod && (k === 'c' || k === 'C') && app.mode === 'idle') { features.comment(vp.selected.size === 1 ? [...vp.selected][0] : undefined); }
+  else if (!mod && (k === 'p' || k === 'P') && app.mode === 'idle') { ev.preventDefault(); features.picture(); }
+  else if (!mod && (k === 'c' || k === 'C') && app.mode === 'idle') { ev.preventDefault(); features.comment(vp.selected.size === 1 ? [...vp.selected][0] : undefined); }
   else if (!mod && k === '?') showShortcuts();
   else if (!mod && k === '/') { ev.preventDefault(); document.querySelector('.lib-search')?.focus(); }
 }
@@ -169,7 +174,7 @@ function globalKeys(ev) {
 function showShortcuts() {
   const rows = [
     ['Pick up a part', 'Click it in the parts panel (or drag it in)'], ['Place / place another', 'Click / Shift+click'], ['Turn the part in your hand', 'R or Shift+scroll (round its pin) · Shift+R reverses'], ['Flip it over / tip it over', 'F / X, Y, Z'],
-    ['Slide along a pin or shaft', ', and .'], ['Use a different hole to grab', 'Tab'], ['Move or place freely, even inside other parts', 'Hold ' + optKey], ['Snapping on/off', 'M'],
+    ['Slide along a pin or shaft', ', and .'], ['Use a different hole to grab', 'Tab'], ['Swing a loose arm so a beam reaches both pins', 'S (while placing)'], ['Pin the selected parts together', 'J'], ['Make a beam or shaft longer or shorter', 'Click it, then drag an end'], ['Move or place freely, even inside other parts', 'Hold ' + optKey], ['Snapping on/off', 'M'],
     ['Move arrows / turn rings', 'W / E'], ['Nudge half a pitch', 'Arrow keys · Shift+↑↓ or PgUp/PgDn = up/down'], ['Quarter turn selection', 'R, X, Y, Z'],
     ['Select connected parts', 'Double-click'], ['Box select', 'Shift+drag on empty space'], ['Duplicate / copy / paste', kb('D') + ' / ' + kb('C') + ' / ' + kb('V')],
     ['Undo / redo', kb('Z') + ' / ' + kb('⇧Z')], ['Hide / isolate / show all', 'H / I / Shift+H'], ['Lock parts', 'L'], ['New module from selection', kb('G')],
@@ -182,7 +187,7 @@ function showShortcuts() {
 let libGrid, libCat = 'Beams', libQuery = '';
 function buildLibrary() {
   const host = document.querySelector('#library');
-  const search = el('input', { class: 'lib-search inp', placeholder: 'Search parts  ( / )', oninput: debounce((e) => { libQuery = e.target.value; renderLib(); }, 120) });
+  const search = el('input', { class: 'lib-search inp', placeholder: 'Search parts  ( / )', onkeydown: (e) => { if (e.key !== 'Escape') return; e.preventDefault(); e.stopPropagation(); if (isPlacing()) cancelPlacement(); else if (search.value) { search.value = ''; libQuery = ''; renderLib(); } search.blur(); }, oninput: debounce((e) => { libQuery = e.target.value; renderLib(); }, 120) });
   const groups = el('div', { class: 'lib-groups' });
   const cats = el('div', { class: 'lib-cats' });
   let activeGroup = GROUPS[0].name;
@@ -202,6 +207,8 @@ function buildLibrary() {
 const io = new IntersectionObserver((ents) => {
   for (const e of ents) if (e.isIntersecting) { const img = e.target; io.unobserve(img); thumbFor(img.dataset.id).then((u) => { if (u) img.src = u; img.classList.add('loaded'); }); }
 }, { rootMargin: '200px' });
+let twins = null; /** Names that more than one part has (VEX changed some moulds): those cards show the part number too. */
+const sameName = () => (twins ||= new Set(catalog.filter((p, i) => catalog.findIndex((q) => q.name === p.name) !== i).map((p) => p.name)));
 function renderLib() {
   libGrid.innerHTML = '';
   const list = libQuery ? searchParts(libQuery) : searchParts('', libCat);
@@ -214,7 +221,7 @@ function renderLib() {
   for (const p of list.slice(0, 400)) {
     const img = el('img', { class: 'thumb', 'data-id': p.id, alt: '', draggable: 'false' });
     if (p.icon) { img.src = p.icon; img.classList.add('loaded'); } else io.observe(img);
-    const card = el('div', { class: 'card', title: `${p.name}\n${p.partNo}` }, img, el('div', { class: 'card-name' }, p.name));
+    const card = el('div', { class: 'card', title: `${p.name}\n${p.partNo}` }, img, el('div', { class: 'card-name' }, p.name, sameName().has(p.name) ? el('span', { class: 'muted' }, ' ' + p.partNo.replace(/^228-/, '')) : null));
     card.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0) return;
       ev.preventDefault();
@@ -225,17 +232,16 @@ function renderLib() {
 }
 function pickFromLibrary(p, ev) {
   if (p.special) { p.special(); return; }
-  startPlacement([{ type: p.id, color: null }], { fromLibrary: true, label: 'Add ' + p.name });
+  document.activeElement?.blur?.(); // R, F and Tab are for the part now, not the search box
+  const ready = startPlacement([{ type: p.id, color: null }], { fromLibrary: true, label: 'Add ' + p.name });
   // drag-and-drop: releasing over the viewport places it there
   const up = (e) => {
     window.removeEventListener('pointerup', up);
     const canvas = vp.renderer.domElement;
-    if (e.target === canvas && Math.hypot(e.clientX - ev.clientX, e.clientY - ev.clientY) > 8) {
-      canvas.dispatchEvent(new PointerEvent('pointerdown', { clientX: e.clientX, clientY: e.clientY, button: 0, bubbles: true, shiftKey: e.shiftKey }));
-      window.dispatchEvent(new PointerEvent('pointerup', { clientX: e.clientX, clientY: e.clientY, button: 0, bubbles: true, shiftKey: e.shiftKey }));
-    }
+    if (e.target === canvas && Math.hypot(e.clientX - ev.clientX, e.clientY - ev.clientY) > 8) ready.then((ok) => { if (ok) dropPlacement(e); }, () => {});
   };
   window.addEventListener('pointerup', up);
+  ready.catch(() => toast(`${p.name} didn't load. ${onSite ? 'Check your internet connection, then pick it again.' : 'Pick it again to retry.'}`, 'warn', 5000));
   toast(`Picked up ${p.name} — click in the model to place it`, 'info', 1800);
 }
 
@@ -341,7 +347,7 @@ function dndRow(row, what) {
 function moveIntoFolder(fid) {
   const parts = selectedParts(); if (!parts.length) return;
   checkpoint('Move to module'); for (const p of parts) p.folder = fid; emit('edit');
-  toast(fid ? `Moved ${parts.length} part(s) into “${doc.folders.get(fid).name}”` : 'Moved to top level');
+  toast(fid ? `Moved ${count(parts.length)} into “${doc.folders.get(fid).name}”` : 'Moved to top level');
 }
 function folderMenu(f) {
   return [
@@ -372,12 +378,14 @@ function contextItems(uid) {
   const n = vp.selected.size;
   return [
     { header: n > 1 ? `${n} parts` : (byId.get(doc.parts.get(uid)?.type)?.name || 'Part') },
+    { label: 'Pin it for me', key: 'J', run: () => features.pin() },
     { label: 'Select connected', key: 'dbl-click', run: selectConnected },
     { label: 'Duplicate', key: kb('D'), run: duplicateSelection },
     { label: 'Copy', key: kb('C'), run: () => copySelection() },
     { label: 'Mirror copy', sub: [{ label: 'Across X', run: () => ops.mirrorSelection('x', true) }, { label: 'Across Y', run: () => ops.mirrorSelection('y', true) }, { label: 'Across Z', run: () => ops.mirrorSelection('z', true) }] },
     { label: 'Mirror in place', sub: [{ label: 'Across X', run: () => ops.mirrorSelection('x', false) }, { label: 'Across Y', run: () => ops.mirrorSelection('y', false) }, { label: 'Across Z', run: () => ops.mirrorSelection('z', false) }] },
     { label: 'Turn', sub: [{ label: '90° about up (R)', run: () => rotateSelection(new THREE.Vector3(0, 0, 1), 90) }, { label: '90° about X', run: () => rotateSelection(new THREE.Vector3(1, 0, 0), 90) }, { label: '90° about Y', run: () => rotateSelection(new THREE.Vector3(0, 1, 0), 90) }, { label: 'By angle…', run: () => showTab('details') }] },
+    ...(n <= 1 && features.lengths(uid) ? [{ label: 'Length', sub: features.lengths(uid) }] : []),
     { label: 'Replace…', run: () => ops.replaceDialog() },
     { label: 'Colour', sub: colorItems((c) => ops.colorSelection(c)) },
     '-',
@@ -443,6 +451,7 @@ function refreshDetails() {
   }));
   host.append(section('Move by step', mv));
   host.append(section('Actions', el('div', { class: 'rowflex wrap' },
+    el('button', { class: 'btn small', title: 'Puts the right pins in the holes that line up (J)', onclick: () => features.pin() }, 'Pin it for me'),
     el('button', { class: 'btn small', onclick: duplicateSelection }, 'Duplicate'),
     el('button', { class: 'btn small', onclick: () => ops.mirrorSelection('x', true) }, 'Mirror X'),
     el('button', { class: 'btn small', onclick: () => ops.mirrorSelection('y', true) }, 'Mirror Y'),
@@ -456,11 +465,11 @@ function refreshDetails() {
     if (def) {
       const s = def.box.getSize(new THREE.Vector3());
       const kinds = {}; for (const c of def.conn) kinds[c.t] = (kinds[c.t] || 0) + 1;
-      const names = { H: 'holes', A: 'square axle holes', P: 'pin ends', S: 'shaft positions' };
+      const names = { H: 'holes', A: 'square shaft holes', P: 'pin ends', S: 'shaft positions', W: 'tire seats', T: 'wheel openings', Q: 'air ports' };
       host.append(section('Part', el('div', { class: 'kv' },
         el('div', {}, 'Size'), el('div', {}, `${fmtLen(s.x, 'mm')} × ${fmtLen(s.y, 'mm')} × ${fmtLen(s.z, 'mm')}`),
         el('div', {}, 'In pitches'), el('div', {}, `${(s.x / PITCH).toFixed(1)} × ${(s.y / PITCH).toFixed(1)} × ${(s.z / PITCH).toFixed(1)}`),
-        el('div', {}, 'Connects'), el('div', {}, Object.entries(kinds).map(([k, v]) => `${v} ${names[k]}`).join(', ') || '—'),
+        el('div', {}, 'Connects'), el('div', {}, Object.entries(kinds).map(([k, v]) => `${v} ${v === 1 ? names[k].slice(0, -1) : names[k]}`).join(', ') || '—'),
         el('div', {}, 'Mass (est.)'), el('div', {}, ops.massOf(p0.type).toFixed(1) + ' g'))));
     }
   }

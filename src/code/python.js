@@ -12,10 +12,13 @@ const UNSUPPORTED = { class: 'classes', try: 'try / except', except: 'try / exce
 
 // ---------------- text -> logical lines of tokens ----------------
 const OPS = ['**=', '//=', '>>=', '<<=', '...', '->', ':=', '==', '!=', '<=', '>=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '**', '//', '<<', '>>', '+', '-', '*', '/', '%', '&', '|', '^', '~', '<', '>', '=', '(', ')', '[', ']', '{', '}', ',', ':', '.', ';', '@'];
-const err = (msg, line) => new PyError('SyntaxError', msg, line);
+const err = (msg, line) => new PyError('SyntaxError', msg, line), TOO_DEEP = 'The program is nested too deeply.';
 
-function lex(src) {
-  const lines = []; let i = 0, line = 1, blank = 0;
+const TEXT = /([fFrRbBuU]{0,2})('''|"""|'|")/y, NUM = /0[xX][\da-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|(?:\d[\d_]*)?\.\d[\d_]*(?:[eE][+-]?\d+)?|\d[\d_]*\.?(?:[eE][+-]?\d+)?/y, WORD = /[A-Za-z_]\w*/y;
+const readAt = (re, src, i) => { re.lastIndex = i; return re.exec(src); };
+/** first: the line the text starts on, for the parts of an f-string. */
+function lex(src, first = 1) {
+  const lines = []; let i = 0, line = first, blank = 0;
   const n = src.length;
   while (i < n) {
     // start of a logical line: measure the indent
@@ -37,7 +40,7 @@ function lex(src) {
       if (c === ' ' || c === '\t' || c === '\r' || c === '\f') { i++; continue; }
       if (c === '\\' && /^\\\r?\n/.test(src.slice(i, i + 3))) { i = src.indexOf('\n', i) + 1; line++; continue; }
       if (c === '#') { let j = i; while (j < n && src[j] !== '\n') j++; const t = src.slice(i, j).replace(/\r$/, ''); L.tail = L.tail ? L.tail + ' ' + t.replace(/^#\s*/, '') : t; i = j; continue; }
-      const sm = /^([fFrRbBuU]{0,2})('''|"""|'|")/.exec(src.slice(i, i + 5));
+      const sm = readAt(TEXT, src, i);
       if (sm) {
         const pre = sm[1].toLowerCase(), q = sm[2]; const start = i, l0 = line; i += sm[0].length; let body = '';
         for (;;) {
@@ -50,16 +53,16 @@ function lex(src) {
         L.toks.push({ t: 'str', f: pre.includes('f'), raw: src.slice(start, i), v: body, r: pre.includes('r'), line: l0 });
         continue;
       }
-      const nm = /^(0[xX][\da-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|(?:\d[\d_]*)?\.\d[\d_]*(?:[eE][+-]?\d+)?|\d[\d_]*\.?(?:[eE][+-]?\d+)?)/.exec(src.slice(i, i + 40));
+      const nm = readAt(NUM, src, i);
       if (nm && /[\d.]/.test(c)) {
         i += nm[0].length;
-        if (/[A-Za-z_]/.test(src[i] || '')) throw err(`"${nm[0] + /^\w+/.exec(src.slice(i))[0]}" isn't a number or a name. Names can't start with a digit.`, line);
+        if (/[A-Za-z_]/.test(src[i] || '')) throw err(`"${nm[0] + readAt(WORD, src, i)[0]}" isn't a number or a name. Names can't start with a digit.`, line);
         L.toks.push({ t: 'num', raw: nm[0], line }); continue;
       }
-      const id = /^[A-Za-z_]\w*/.exec(src.slice(i, i + 200));
+      const id = readAt(WORD, src, i);
       if (id) { i += id[0].length; L.toks.push({ t: KEYWORDS.has(id[0]) ? 'kw' : 'name', v: id[0], line }); continue; }
       const op = OPS.find((o) => src.startsWith(o, i));
-      if (!op) throw err(/[“”‘’]/.test(c) ? 'These are curly quotes. Python needs straight quotes: " or \'.' : `Python doesn't know the character ${c} here.`, line);
+      if (!op) throw err(/[“”‘’]/.test(c) ? 'These are curly quotes. Python needs straight quotes: " or \'.' : `Python doesn't know the character ${String.fromCodePoint(src.codePointAt(i))} here.`, line);
       if ('([{'.includes(op)) depth.push({ op, line });
       if (')]}'.includes(op)) { const o = depth.pop(); if (!o) throw err(`There's an extra ${op} here.`, line); if ({ '(': ')', '[': ']', '{': '}' }[o.op] !== op) throw err(`The ${o.op} on line ${o.line} is closed with ${op}.`, line); }
       L.toks.push({ t: 'op', v: op, line }); i += op.length;
@@ -69,12 +72,12 @@ function lex(src) {
     if (L.toks.length) lines.push(L);
   }
   // a comment's own indent means nothing to Python: keep it with the code it sits in
-  let next = 0;
+  let next = 0, prev = 0; const before = [], seen = new Map(); // before: the indent of the code above each line; seen: the first line with each indent
+  lines.forEach((L, k) => { before.push(prev); if (!L.comment) { prev = L.indent; if (!seen.has(prev)) seen.set(prev, k); } });
   for (let k = lines.length - 1; k >= 0; k--) {
     const L = lines[k]; if (!L.comment) { next = L.indent; continue; }
-    let prev = 0; for (let j = k - 1; j >= 0; j--) if (!lines[j].comment) { prev = lines[j].indent; break; }
-    L.indent = Math.max(next, Math.min(L.indent, prev));
-    if (L.indent > next && !lines.slice(0, k).some((x) => !x.comment && x.indent === L.indent)) L.indent = next;
+    L.indent = Math.max(next, Math.min(L.indent, before[k]));
+    if (L.indent > next && !(seen.get(L.indent) < k)) L.indent = next;
     next = L.indent;
   }
   return lines;
@@ -92,8 +95,10 @@ export function parse(src, { loose = false } = {}) {
   const show = () => (p >= T.length ? 'the end of the line' : `"${T[p].raw ?? T[p].v}"`);
   const need = (v, why) => { if (!eat(v)) throw err(why || `Expected ${v} but found ${show()}.`, lineNo()); };
   const N = (o) => { o.line = lineNo(); return o; };
+  let level = 0; const deeper = (f) => { if (level >= 90) throw err(TOO_DEEP, lineNo()); level++; try { return f(); } finally { level--; } }; // brackets in brackets, blocks in blocks
 
-  const expr = () => {
+  const expr = () => deeper(choice);
+  const choice = () => {
     if (at('lambda')) { const n = N({ k: 'lambda' }); p++; n.params = []; while (!at(':')) { n.params.push(param(false)); if (!eat(',')) break; } need(':'); n.body = expr(); return n; }
     const a = orE();
     if (at('if')) { const n = N({ k: 'cond', a }); p++; n.test = orE(); need('else', 'A one-line "if" also needs an "else".'); n.b = expr(); return n; }
@@ -101,7 +106,7 @@ export function parse(src, { loose = false } = {}) {
   };
   const orE = () => { let a = andE(); while (at('or')) { const n = N({ k: 'bool', op: 'or' }); p++; n.a = a; n.b = andE(); a = n; } return a; };
   const andE = () => { let a = notE(); while (at('and')) { const n = N({ k: 'bool', op: 'and' }); p++; n.a = a; n.b = notE(); a = n; } return a; };
-  const notE = () => { if (at('not')) { const n = N({ k: 'not' }); p++; n.a = notE(); return n; } return cmpE(); };
+  const notE = () => { if (at('not')) { const n = N({ k: 'not' }); p++; n.a = deeper(notE); return n; } return cmpE(); };
   const cmpE = () => {
     const a = bin(0); const ops = [], rest = []; const line = lineNo();
     for (;;) {
@@ -120,8 +125,8 @@ export function parse(src, { loose = false } = {}) {
     let a = bin(l + 1);
     for (;;) { const op = LV[l].find(at); if (!op) return a; const n = N({ k: 'bin', op }); p++; n.a = a; n.b = bin(l + 1); a = n; }
   };
-  const unary = () => { for (const o of ['-', '+', '~']) if (at(o)) { const n = N({ k: 'un', op: o }); p++; n.a = unary(); return n; } return power(); };
-  const power = () => { const a = postfix(); if (at('**')) { const n = N({ k: 'bin', op: '**' }); p++; n.a = a; n.b = unary(); return n; } return a; };
+  const unary = () => { for (const o of ['-', '+', '~']) if (at(o)) { const n = N({ k: 'un', op: o }); p++; n.a = deeper(unary); return n; } return power(); };
+  const power = () => { const a = postfix(); if (at('**')) { const n = N({ k: 'bin', op: '**' }); p++; n.a = a; n.b = deeper(unary); return n; } return a; };
   const postfix = () => {
     let a = atom();
     for (;;) {
@@ -196,23 +201,23 @@ export function parse(src, { loose = false } = {}) {
     while (eat(',')) { if (p >= T.length || at(close) || at('=')) break; n.items.push(expr()); }
     return n;
   };
-  const target = () => { const one = () => { if (eat('(')) { const t = target(); need(')'); return t; } return postfix(); }; const a = one(); if (!at(',')) return a; const n = { k: 'tuple', items: [a], line: a.line, bare: true }; while (eat(',')) { if (at('in') || at('=')) break; n.items.push(one()); } return n; };
+  const target = () => { const one = () => { if (eat('(')) { const t = deeper(target); need(')'); return t; } return postfix(); }; const a = one(); if (!at(',')) return a; const n = { k: 'tuple', items: [a], line: a.line, bare: true }; while (eat(',')) { if (at('in') || at('=')) break; n.items.push(one()); } return n; };
   const param = (hints = true) => { const t = T[p]; if (at('*') || at('**')) throw err("VIQCAD can't use *args yet.", lineNo()); if (!t || t.t !== 'name') throw err(`Expected a name but found ${show()}.`, lineNo()); p++; let def = null; if (hints && eat(':')) expr(); if (eat('=')) def = expr(); return { name: t.v, def }; };
   const fparts = (tok) => {
-    const s = tok.v, out = []; let lit = '', i = 0;
+    const s = tok.v, out = []; let lit = '', i = 0; const here = () => tok.line + (s.slice(0, i).match(/\n/g) || []).length; // the line of the { in a long text
     const push = () => { if (lit) { out.push({ s: tok.r ? lit : unescape(lit) }); lit = ''; } };
     while (i < s.length) {
       if (s[i] === '{' && s[i + 1] === '{') { lit += '{'; i += 2; continue; }
       if (s[i] === '}' && s[i + 1] === '}') { lit += '}'; i += 2; continue; }
-      if (s[i] === '}') throw err('There\'s a } without a { in this f-string.', tok.line);
+      if (s[i] === '}') throw err('There\'s a } without a { in this f-string.', here());
       if (s[i] !== '{') { lit += s[i++]; continue; }
       push(); let d = 0, j = i + 1, q = null, colon = -1;
       for (; j < s.length; j++) { const c = s[j]; if (q) { if (c === q) q = null; continue; } if (c === '"' || c === "'") q = c; else if ('([{'.includes(c)) d++; else if (c === '}' && !d) break; else if (')]}'.includes(c)) d--; else if (c === ':' && !d && colon < 0) colon = j; }
-      if (j >= s.length) throw err('There\'s a { without a } in this f-string.', tok.line);
+      if (j >= s.length) throw err('There\'s a { without a } in this f-string.', here());
       let code = s.slice(i + 1, colon < 0 ? j : colon); const fmt = colon < 0 ? '' : s.slice(colon + 1, j); let conv = null;
       const cm = /!([rsa])$/.exec(code); if (cm) { conv = cm[1]; code = code.slice(0, -2); }
-      if (!code.trim()) throw err('Put something between { and } in this f-string.', tok.line);
-      const e = parseExpr(code, tok.line); out.push({ e, fmt, conv }); i = j + 1;
+      if (!code.trim()) throw err('Put something between { and } in this f-string.', here());
+      const e = parseExpr(code, here()); out.push({ e, fmt, conv }); i = j + 1;
     }
     push(); return out;
   };
@@ -260,7 +265,7 @@ export function parse(src, { loose = false } = {}) {
     k++;
     const nx = lines[k];
     if (!nx || nx.indent <= indent) throw err(`Indent the lines that belong to this ${what} (press Tab). If it should do nothing yet, put "pass" there.`, nx && !nx.comment ? nx.line : line);
-    const b = block(nx.indent);
+    const b = deeper(() => block(nx.indent));
     if (b.every((s) => s.k === 'comment')) throw err(`This ${what} only has a comment in it. Add a line, or "pass".`, line);
     return b;
   };
@@ -296,7 +301,8 @@ export function parse(src, { loose = false } = {}) {
     return out;
   };
   const noElse = (l) => { const nx = lines[k]; if (nx && !nx.comment && nx.indent === l.indent && nx.toks[0].v === 'else') throw err('VIQCAD can\'t run "else" on a loop yet.', nx.line); };
-  const ifTail = (l, meta) => {
+  const ifTail = (l, meta, nth = 1) => {
+    if (nth > 150) throw err(TOO_DEEP, l.line);
     const test = expr(); colon('if');
     const n = { k: 'if', test, body: suite(l.indent, 'if', l.line), orelse: null };
     // comments sitting between the body and its else / elif stay with the body
@@ -305,22 +311,24 @@ export function parse(src, { loose = false } = {}) {
     if (nx && !nx.comment && nx.indent === l.indent && nx.toks[0].t === 'kw' && (nx.toks[0].v === 'else' || nx.toks[0].v === 'elif')) {
       while (k < j) { const c = lines[k++]; n.body.push({ k: 'comment', text: c.text, line: c.line, end: c.line, gap: c.gap }); }
       start(nx); p = 1;
-      if (nx.toks[0].v === 'elif') { const e = ifTail(nx, {}); Object.assign(e, { line: nx.line, gap: 0, tail: nx.tail || undefined, elif: true }); e.end = lines[k - 1]?.end ?? nx.line; n.orelse = [e]; }
+      if (nx.toks[0].v === 'elif') { const e = ifTail(nx, {}, nth + 1); Object.assign(e, { line: nx.line, gap: 0, tail: nx.tail || undefined, elif: true }); e.end = lines[k - 1]?.end ?? nx.line; n.orelse = [e]; }
       else { colon('else'); n.elseLine = nx.line; n.elseTail = nx.tail || undefined; n.orelse = suite(nx.indent, 'else', nx.line); }
     }
     return n;
   };
   const parseExpr = (code, line) => {
-    const save = [T, p, L]; const ls = lex(code.trim().replace(/\n/g, ' '));
+    const save = [T, p, L]; const ls = lex(code.trim().replace(/\n/g, ' '), line);
     if (ls.length !== 1 || ls[0].comment) throw err('This isn\'t something Python can work out.', line);
     for (const t of ls[0].toks) t.line = line; L = ls[0]; L.line = line; T = ls[0].toks; p = 0;
-    const e = tupleOr(); if (p < T.length) throw err(`Didn't expect ${show()} here.`, line);
-    [T, p, L] = save; return e;
+    const e = deeper(tupleOr); if (p < T.length) throw err(`Didn't expect ${show()} here.`, line);
+    [T, p, L] = save; return checkDepth(e, line);
   };
   if (parse.expr === true) { parse.expr = false; return parseExpr(src, 1); }
   if (lines.length && lines[0].indent > 0) throw err('The first line shouldn\'t be indented.', lines[0].line);
-  return { k: 'module', body: block(0) };
+  const body = block(0); for (const s of walkStmts(body)) for (const e of partsOf(s)) checkDepth(e, s.line); return { k: 'module', body };
 }
+/** A sum of thousands of numbers is nested as deeply as brackets are: too deep to run or to draw. */
+function checkDepth(e, line) { const todo = [[e, 1]]; while (todo.length) { const [x, d] = todo.pop(); if (d > 200) throw err(TOO_DEEP, x.line ?? line); for (const q of kidsOf(x)) if (q) todo.push([q, d + 1]); } return e; }
 /** One expression, e.g. what someone typed into a block. */
 export function parseExpression(text) { if (!text.trim()) throw err('Type something here.', 1); parse.expr = true; try { return parse(text); } finally { parse.expr = false; } }
 
@@ -404,15 +412,14 @@ export function toSource(mod) {
 
 // ---------------- walking ----------------
 export function* walkStmts(body) { for (const s of body) { yield s; if (s.body) yield* walkStmts(s.body); if (s.orelse) yield* walkStmts(s.orelse); } }
-export function* exprsOf(s) {
-  const kids = { expr: () => [s.e], assign: () => [...s.targets, s.value], aug: () => [s.target, s.value], return: () => (s.value ? [s.value] : []), if: () => [s.test], while: () => [s.test], for: () => [s.target, s.iter], def: () => s.params.map((q) => q.def).filter(Boolean) }[s.k];
-  if (kids) for (const e of kids()) yield* walkExpr(e);
-}
-export function* walkExpr(e) {
-  if (!e) return; yield e;
-  const kids = { list: () => e.items, tuple: () => e.items, dict: () => e.items.flat(), un: () => [e.a], not: () => [e.a], bool: () => [e.a, e.b], bin: () => [e.a, e.b], cmp: () => [e.a, ...e.rest], cond: () => [e.a, e.test, e.b], lambda: () => [e.body], attr: () => [e.a], call: () => [e.fn, ...e.args, ...e.kw.map((x) => x[1])], index: () => [e.a, e.i], slice: () => [e.a, e.lo, e.hi, e.st], comp: () => [e.e, e.target, e.iter, ...e.conds], fstr: () => e.parts.map((x) => x.e) }[e.k];
-  if (kids) for (const x of kids()) yield* walkExpr(x);
-}
+/** The expressions a statement is made of. */
+const PARTS = { expr: (s) => [s.e], assign: (s) => [...s.targets, s.value], aug: (s) => [s.target, s.value], return: (s) => (s.value ? [s.value] : []), if: (s) => [s.test], while: (s) => [s.test], for: (s) => [s.target, s.iter], def: (s) => s.params.map((q) => q.def).filter(Boolean) };
+const partsOf = (s) => PARTS[s.k]?.(s) || [];
+export function* exprsOf(s) { for (const e of partsOf(s)) yield* walkExpr(e); }
+/** What an expression is made of. */
+const KIDS = { list: (e) => e.items, tuple: (e) => e.items, dict: (e) => e.items.flat(), un: (e) => [e.a], not: (e) => [e.a], bool: (e) => [e.a, e.b], bin: (e) => [e.a, e.b], cmp: (e) => [e.a, ...e.rest], cond: (e) => [e.a, e.test, e.b], lambda: (e) => [e.body], attr: (e) => [e.a], call: (e) => [e.fn, ...e.args, ...e.kw.map((x) => x[1])], index: (e) => [e.a, e.i], slice: (e) => [e.a, e.lo, e.hi, e.st], comp: (e) => [e.e, e.target, e.iter, ...e.conds], fstr: (e) => e.parts.map((x) => x.e) };
+const kidsOf = (e) => KIDS[e.k]?.(e) || [];
+export function* walkExpr(e) { if (!e) return; yield e; for (const x of kidsOf(e)) yield* walkExpr(x); }
 /**
  * Rename a device everywhere the program uses it. Works on the text, so the person's layout and comments stay.
  * Left alone: text in quotes, x.name, and name= when it is another command's own value name, as in drive_for(FORWARD, distance=200).

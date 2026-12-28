@@ -3,8 +3,12 @@
 import * as THREE from 'three';
 import { b64ToBytes, inflateRaw } from './util.js';
 import { store, loadPartScript } from './partstore.js';
+import { fixConnectors } from './conn-fix.js';
+import { category } from './partconv.js';
 
-export const catalog = (window.CAD_CATALOG || []).slice();
+// the category is worked out again from the name, so parts converted by an older version land in the right one too
+const sorted = (e) => (e.name && !e.procedural ? { ...e, cat: category(e.name) } : e);
+export const catalog = (window.CAD_CATALOG || []).map(sorted);
 export const byId = new Map(catalog.map((p) => [p.id, p]));
 
 // Procedural parts (pneumatics etc.) register here: id -> { entry, build: () => def }
@@ -27,7 +31,7 @@ export function partCount() { return bundled ? catalog.filter((p) => !procedural
 const changed = () => window.dispatchEvent(new Event('cad-catalog'));
 
 function addEntry(e) {
-  if (!e || !e.id) return;
+  if (!e || !e.id) return; e = sorted(e);
   const i = catalog.findIndex((p) => p.id === e.id);
   if (i < 0) catalog.push(e); else catalog[i] = { ...catalog[i], ...e };
   byId.set(e.id, catalog.find((p) => p.id === e.id));
@@ -101,9 +105,9 @@ async function decode(id, b64) {
   h.groups.forEach((gr, i) => g.addGroup(gr.s, gr.c, i));
   g.computeBoundingBox(); g.computeBoundingSphere();
   return {
-    id, name: h.name, partNo: h.partNo, cat: h.cat, geom: g, groupColors: h.groups.map((gr) => gr.col),
+    id, name: h.name, partNo: h.partNo, cat: category(h.name), geom: g, groupColors: h.groups.map((gr) => gr.col),
     box: new THREE.Box3(new THREE.Vector3(...lo), new THREE.Vector3(...hi)),
-    conn: h.conn, vox: { o: h.vox.o, d: h.vox.d, r: h.vox.r, bits: vox }, sym: h.sym, vol: h.vol,
+    conn: fixConnectors(h), vox: { o: h.vox.o, d: h.vox.d, r: h.vox.r, bits: vox }, sym: h.sym, vol: h.vol,
   };
 }
 
@@ -128,6 +132,7 @@ function finishDef(def) {
       else surf.push(v.o[0] + (x + 0.5) * v.r, v.o[1] + (y + 0.5) * v.r, v.o[2] + (z + 0.5) * v.r);
     }
     v.eroded = er; v.surf = new Float32Array(surf); v.count = count;
+    v.solidAt = (px, py, pz) => get(Math.floor((px - v.o[0]) / v.r), Math.floor((py - v.o[1]) / v.r), Math.floor((pz - v.o[2]) / v.r));
     v.getE = (px, py, pz) => {
       const x = Math.floor((px - v.o[0]) / v.r), y = Math.floor((py - v.o[1]) / v.r), z = Math.floor((pz - v.o[2]) / v.r);
       if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) return 0;
@@ -149,12 +154,44 @@ export const GROUPS = [
   { name: 'Other', cats: ['Special', 'Game'] },
 ];
 
+// ----- search: everyday words, "1 x 4", "12t" and small typos all find the part -----
+const SAME = { axle: 'shaft', axles: 'shaft', rod: 'shaft', tyre: 'tire', tyres: 'tire', colour: 'color', cog: 'gear', cogs: 'gear', peg: 'pin', pegs: 'pin', elastic: 'band', engine: 'motor', ultrasonic: 'distance', sonar: 'distance', button: 'bumper', remote: 'controller', joystick: 'controller', piston: 'cylinder', led: 'touch', computer: 'brain', girder: 'beam' };
+const words = (s) => s.toLowerCase().split(/[^a-z0-9.]+/).filter(Boolean);
+let vocab = null; // every word used in a part name, for typos
+function typo(t) {
+  vocab ||= new Set(catalog.flatMap((p) => words(p.name + ' ' + p.cat)).filter((w) => w.length > 3 && !/\d/.test(w)));
+  let best = null, bd = t.length > 5 ? 3 : 2;
+  for (const w of vocab) { if (Math.abs(w.length - t.length) >= bd) continue; const d = editDistance(t, w); if (d < bd) { bd = d; best = w; } }
+  return best;
+}
+function editDistance(a, b) {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) { const next = [i]; for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); row = next; }
+  return row[b.length];
+}
+/** How well one search word matches a part: 0 is not at all. */
+function wordScore(t, name, ws, rest) {
+  const size = /^(\d+)x(\d+)$/.exec(t);
+  if (size) return ws.includes(t) ? 6 : ws.includes(size[2] + 'x' + size[1]) ? 4 : 0;
+  if (/^[\d.]+$/.test(t)) return ws.some((w) => w === t || w === t + 'x' || w === '#' + t) ? 5 : ws.some((w) => w.startsWith(t)) ? 2 : rest.includes(t) ? 1 : 0;
+  let best = 0;
+  for (const v of t.endsWith('s') && t.length > 3 ? [t, t.slice(0, -1)] : [t]) best = Math.max(best, ws.includes(v) ? 5 : ws.some((w) => w.startsWith(v)) ? 4 : rest.includes(v) ? 2 : name.includes(v) ? 1 : 0);
+  return best;
+}
 export function searchParts(q, cat) {
-  const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-  return catalog.filter((p) => {
-    if (p.hidden || !isAvailable(p.id)) return false;
-    if (cat && cat !== 'All' && p.cat !== cat) return false;
-    const hay = (p.name + ' ' + p.partNo + ' ' + p.cat).toLowerCase();
-    return terms.every((t) => hay.includes(t));
-  });
+  const list = catalog.filter((p) => !p.hidden && isAvailable(p.id) && (!cat || cat === 'All' || p.cat === cat));
+  const text = q.toLowerCase().replace(/(\d)\s*[x×*]\s*(?=\d)/g, '$1x').replace(/(\d+)\s*t\b/g, '$1 tooth').replace(/\b(\d+)-tooth/g, '$1 tooth');
+  const terms = text.split(/[\s,]+/).filter(Boolean); if (!terms.length) return list;
+  const run = (ts) => {
+    const hits = [];
+    for (const p of list) {
+      const name = p.name.toLowerCase(), ws = words(p.name), rest = (p.partNo + ' ' + p.cat).toLowerCase(); let sum = 0;
+      for (const t of ts) { let s = wordScore(t, name, ws, rest); if (!s && SAME[t]) s = wordScore(SAME[t], name, ws, rest) * 0.9; if (!s) { sum = 0; break; } sum += s; }
+      if (sum) hits.push([p, sum + (name === text ? 10 : name.startsWith(text) ? 3 : 0) - ws.length * 0.05 - (/\(weak\)/.test(name) ? 0.2 : 0)]);
+    }
+    return hits.sort((a, b) => b[1] - a[1] || list.indexOf(a[0]) - list.indexOf(b[0])).map((h) => h[0]);
+  };
+  const found = run(terms); if (found.length) return found;
+  const fixed = terms.map((t) => (t.length > 3 && !/\d/.test(t) && !SAME[t] && !list.some((p) => (p.name + ' ' + p.cat).toLowerCase().includes(t)) ? typo(t) || t : t));
+  return fixed.join() === terms.join() ? found : run(fixed);
 }

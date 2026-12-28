@@ -12,8 +12,11 @@
 //
 // A placement converts as  Mv = toViq(Ml) * F^-1  (Ml: the LDraw line's matrix), and exports as  Ml = toLD(Mv * F).
 // Folders become MPD submodels and back.
+//
+// Library names. A part can come as 228-2500-064a (the redrawn 228-2500-064, with its own origin), and some files are
+// shortcuts that only place other parts, like a wheel with its tire: LDRAW_SHORTCUTS lists what is in them.
 import * as THREE from 'three';
-import { LDRAW_FIT } from './ldraw-align.js';
+import { LDRAW_FIT, LDRAW_SHORTCUTS } from './ldraw-align.js';
 
 export const LDU = 12.7 / 32;   // mm per LDraw unit for the VEX IQ libraries
 // Cs = C * scale. Conjugating by a uniform scale only scales the translation, so the rotation part is
@@ -24,18 +27,23 @@ const scaleT = (M, k) => { M.elements[12] *= k; M.elements[13] *= k; M.elements[
 const toViq = (W) => C.clone().multiply(scaleT(W.clone(), LDU)).multiply(CInv);                 // Cs * W * Cs^-1
 const toLD = (Mv) => scaleT(CInv.clone().multiply(new THREE.Matrix4().fromArray(Mv)).multiply(C), 1 / LDU);
 
+// VIQCAD 1.1 and older had no layout for these and wrote them in its own frame; files from later versions say so
+const LAYOUT = '0 // VIQCAD layout 2';
+const NEW_FITS = new Set(['228-2536', '228-2500-168', '228-2540', '228-3011', '228-3014']);
+
+const own = (table, k) => (Object.hasOwn(table, k) ? table[k] : undefined);   // a file can be called constructor.dat
 export const ALIASES = {};   // 'otherlibraryname' -> '228-2500-xxx'
 const fitCache = new Map();
 // F for a library file name (lower case, no .dat), or null when the file isn't in the table
 function fitFor(key) {
   if (fitCache.has(key)) return fitCache.get(key);
-  const f = LDRAW_FIT[key]; let F = null;
+  const f = own(LDRAW_FIT, key); let F = null;
   if (f) F = new THREE.Matrix4().set(f[0], f[1], f[2], f[9], f[3], f[4], f[5], f[10], f[6], f[7], f[8], f[11], 0, 0, 0, 1);
   fitCache.set(key, F); return F;
 }
 // the library file to write for a VIQCAD part: the plain name when the library has it, else a revision
 function exportKey(id) {
-  const k = id.toLowerCase(); if (LDRAW_FIT[k]) return k;
+  const k = id.toLowerCase(); if (own(LDRAW_FIT, k)) return k;
   for (let v = 2; v < 10; v++) if (LDRAW_FIT[k + '-v' + v]) return k + '-v' + v;
   return null;
 }
@@ -71,7 +79,7 @@ function nearestColor(hex, palette) {
 }
 // LDraw colour token -> VIQCAD colour (null = the part's default)
 export function colorFromLD(tok, palette) {
-  if (/^0x2[0-9a-f]{6}$/i.test(tok)) return '#' + tok.slice(3).toLowerCase();
+  if (/^0x/i.test(tok)) return /^0x[23][0-9a-f]{6}$/i.test(tok) ? '#' + tok.slice(3).toLowerCase() : null;   // 0x2: plain, 0x3: see-through
   const code = parseInt(tok, 10);
   if (!Number.isFinite(code) || code === 16 || code === 24) return null;
   if (CODE_TO_NAME[code]) return CODE_TO_NAME[code];
@@ -79,72 +87,85 @@ export function colorFromLD(tok, palette) {
 }
 export function colorToLD(c) {
   if (!c) return '16';
-  if (c[0] === '#') return '0x2' + c.slice(1).toUpperCase();
-  return String(LD_CODE[c] ?? 16);
+  if (c[0] === '#') { const h = c.length === 4 ? c.slice(1).replace(/./g, '$&$&') : c.slice(1); return /^[0-9a-f]{6}$/i.test(h) ? '0x2' + h.toUpperCase() : '16'; }
+  return String(own(LD_CODE, c) ?? 16);
 }
 
 // file name -> lower-case key: no folder, no .dat, and no library revision suffix (228-2500-134-v2 -> 228-2500-134)
 function fileKey(file) { return file.replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.dat$/, ''); }
 const partKey = (file) => fileKey(file).replace(/-v\d+$/, '');
-// LDraw editors leave rotations slightly scaled or skewed (1.00192 and the like); VIQCAD parts are rigid
+// the VIQCAD part for a library name: as it is, or without the "a" of a redrawn file
+const findPart = (key, resolve) => resolve(own(ALIASES, key) || key) || (/^228-\d+-\d+a$/.test(key) ? resolve(key.slice(0, -1)) : null);
+// LDraw editors leave rotations slightly scaled or skewed (1.00192 and the like); VIQCAD parts are rigid. null: no real turn at all, or kilometres away
 function orthonormalize(M) {
-  const x = new THREE.Vector3(), y = new THREE.Vector3(), z = new THREE.Vector3(); M.extractBasis(x, y, z);
+  const [x, y, z] = [0, 1, 2].map((k) => new THREE.Vector3().setFromMatrixColumn(M, k)); // extractBasis would quietly straighten a flat one
   x.normalize(); y.sub(x.clone().multiplyScalar(x.dot(y))).normalize();
   const z2 = new THREE.Vector3().crossVectors(x, y); if (z2.dot(z) < 0) z2.negate();
   const t = M.elements.slice(12, 15); M.makeBasis(x, y, z2); M.elements[12] = t[0]; M.elements[13] = t[1]; M.elements[14] = t[2];
-  return M;
+  return M.elements.every(Number.isFinite) && Math.abs(M.determinant()) > 0.5 && t.every((v) => Math.abs(v) < 1e7) ? M : null;
 }
+// the matrix of an LDraw type-1 line: x y z a b c d e f g h i
+const lineMatrix = ([x, y, z, a, b, c, d, e, f, g, h, i]) => new THREE.Matrix4().set(a, b, c, x, d, e, f, y, g, h, i, z, 0, 0, 0, 1);
 const fmt = (v, d) => { const s = (Math.abs(v) < 0.5 * 10 ** -d ? 0 : v).toFixed(d).replace(/\.?0+$/, ''); return s === '-0' ? '0' : s; };
+const oneLine = (s) => s.replace(/[\u0000-\u001f]/g, ' ');
+const oneSpace = (s) => s.trim().replace(/\s+/g, ' ');
 const safeName = (s) => (s || 'model').replace(/[\\/:*?"<>|\r\n]/g, '_').trim() || 'model';
 
 // ---------- import ----------
+// An LDraw command rather than the model's title. Some are ordinary words too, and they only count when they stand alone.
+const COMMAND = /^(!|\/\/|Name:|Author:|(BFC|ROTSTEP|WRITE|PRINT|GHOST)(\s|$)|(STEP|CLEAR|PAUSE|SAVE)$)/i;
+const MOST = 100000;   // lines followed: submodels can place each other over and over
 // resolve(key) returns the VIQCAD part id for a lower-case file name, or null; palette is VIQCAD's COLORS.
 export function parseLDraw(text, fileName, { resolve, palette }) {
   // split into MPD files; a plain .ldr is one unnamed file
   const files = new Map(); let order = []; let cur = null;
-  const lines = text.replace(/^﻿/, '').split(/\r?\n/);
+  const lines = text.replace(/^﻿/, '').split(/\r\n|\r|\n/);
   for (const raw of lines) {
     const line = raw.trim();
     const mFile = /^0\s+FILE\s+(.+)$/i.exec(line);
-    if (mFile) { cur = { name: mFile[1].trim(), lines: [], title: null }; files.set(cur.name.toLowerCase(), cur); order.push(cur); continue; }
+    if (mFile) { cur = { name: oneSpace(mFile[1]), lines: [], title: null }; files.set(cur.name.toLowerCase(), cur); order.push(cur); continue; }
     if (/^0\s+NOFILE\b/i.test(line)) { cur = null; continue; }
-    if (!cur) { if (!line) continue; cur = { name: fileName, lines: [], title: null }; files.set(fileName.toLowerCase(), cur); order.push(cur); }
+    if (!cur) { if (!line) continue; cur = { name: fileName, lines: [], title: null }; files.set(oneSpace(fileName).toLowerCase(), cur); order.push(cur); }
     cur.lines.push(line);
   }
   if (!order.length) throw new Error('the file is empty');
-  for (const f of order) { const t = f.lines.find((l) => /^0\s+\S/.test(l) && !/^0\s+(!|Name:|Author:|STEP|\/\/|BFC|ROTSTEP|CLEAR|PAUSE|SAVE|WRITE|PRINT|GHOST)/i.test(l)); f.title = t ? t.replace(/^0\s+/, '') : null; }
+  for (const f of order) { f.title = f.lines.filter((l) => /^0\s+\S/.test(l)).map((l) => l.replace(/^0\s+/, '')).find((t) => !COMMAND.test(t)) ?? null; }
 
   const parts = [], folders = [], report = { unknown: new Map(), mirrored: 0, missing: new Set(), bad: 0, unaligned: new Set() };
-  let fseq = 0;
+  let fseq = 0, steps = 0;
   const main = order[0];
   // VIQCAD writes parts it has no library layout for in its own frame, so those come back exactly; don't warn
   const ownFile = order.some((f) => f.lines.some((l) => /^0\s+Author:\s*VIQCAD\s*$/i.test(l)));
+  const oldOwn = ownFile && !order.some((f) => f.lines.some((l) => l === LAYOUT));
+  const place = (ref, W, color, folder) => {
+    const key = partKey(ref); const id = findPart(key, resolve);
+    const inside = !id && own(LDRAW_SHORTCUTS, fileKey(ref));
+    if (inside) { for (const [file, c, ...n] of inside) { const m = orthonormalize(W.clone().multiply(lineMatrix(n))); if (m) place(file + '.dat', m, c === 16 ? color : String(c), folder); } return; }
+    if (!id) { report.unknown.set(ref, (report.unknown.get(ref) || 0) + 1); return; }
+    if (W.determinant() < 0) { report.mirrored++; return; }   // VIQCAD parts can't be mirrored
+    const fit = own(ALIASES, fileKey(ref)) || fileKey(ref); const F = oldOwn && NEW_FITS.has(fit) ? null : fitFor(fit);
+    if (!F && !ownFile) report.unaligned.add(ref);
+    const Mv = toViq(W); if (F) Mv.multiply(F.clone().invert());
+    parts.push({ uid: 'p_ld' + parts.length, type: id, m: Mv.toArray(), color: colorFromLD(color, palette), folder, hidden: false, locked: false });
+  };
   const walk = (file, M, folder, depth) => {
     if (depth > 32) throw new Error('submodels nest too deeply (a file that includes itself?)');
     for (const line of file.lines) {
       if (!line.startsWith('1')) continue;
+      if (++steps > MOST) throw new Error('it places more than 100,000 parts');
       const t = line.split(/\s+/);
       if (t[0] !== '1' || t.length < 15) { report.bad++; continue; }
       const n = t.slice(2, 14).map(Number);
       if (n.some((v) => !Number.isFinite(v))) { report.bad++; continue; }
       const ref = t.slice(14).join(' ');
-      const [x, y, z, a, b, c, d, e, f, g, h, i] = n;
-      const L = new THREE.Matrix4().set(a, b, c, x, d, e, f, y, g, h, i, z, 0, 0, 0, 1);
-      const W = orthonormalize(M.clone().multiply(L));
+      const W = orthonormalize(M.clone().multiply(lineMatrix(n))); if (!W) { report.bad++; continue; }
       const sub = files.get(ref.toLowerCase());
       if (sub && sub !== file) {
         const fo = { uid: 'f_ld' + (++fseq), name: (sub.title || sub.name).replace(/\.(ldr|mpd)$/i, ''), parent: folder, open: true, hidden: false, locked: false };
         folders.push(fo); walk(sub, W, fo.uid, depth + 1); continue;
       }
-      const key = partKey(ref);
       if (/\.(ldr|mpd)$/i.test(ref)) { report.missing.add(ref); continue; }
-      const id = resolve(ALIASES[key] || key);
-      if (!id) { report.unknown.set(ref, (report.unknown.get(ref) || 0) + 1); continue; }
-      if (W.determinant() < 0) { report.mirrored++; continue; }   // VIQCAD parts can't be mirrored
-      const F = fitFor(ALIASES[fileKey(ref)] || fileKey(ref));
-      if (!F && !ownFile) report.unaligned.add(ref);
-      const Mv = toViq(W); if (F) Mv.multiply(F.clone().invert());
-      parts.push({ uid: 'p_ld' + parts.length, type: id, m: Mv.toArray(), color: colorFromLD(t[1], palette), folder, hidden: false, locked: false });
+      place(ref, W, t[1], folder);
     }
   };
   walk(main, new THREE.Matrix4(), null, 0);
@@ -176,7 +197,7 @@ export function writeLDraw(docLike) {
     const rot = [e[0], e[4], e[8], e[1], e[5], e[9], e[2], e[6], e[10]].map((v) => fmt(v, 9));
     return `1 ${colorToLD(p.color)} ${pos.join(' ')} ${rot.join(' ')} ${key || p.type}.dat`;
   };
-  const header = (title, file) => [`0 ${title}`, `0 Name: ${file}`, '0 Author: VIQCAD', '0 BFC CERTIFY CCW', ''];
+  const header = (title, file) => [`0 ${oneLine(title)}`, `0 Name: ${file}`, '0 Author: VIQCAD', LAYOUT, '0 BFC CERTIFY CCW', ''];
   const used = docLike.folders;   // every folder, empty ones too, so the round trip is exact
   if (!used.length) {
     const file = name + '.ldr';

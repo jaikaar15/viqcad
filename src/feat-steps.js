@@ -12,7 +12,7 @@ import { bom } from './ops.js';
 import { preload } from './files.js';
 import { el, COLOR_NAMES, COLORS, colorHex, HALF } from './util.js';
 import { toast } from './ui-core.js';
-import { sprocketInfo } from './feat-chain.js';
+import { findLoops, TREAD_PAD } from './chain-loops.js';
 import { Stage, fadedMaterial, baseWeight, injectStyle, keyGuard, printLayout, numberWord, partName, plural } from './feat-docs-render.js';
 
 // ---------------- step generation ----------------
@@ -23,54 +23,8 @@ import { Stage, fadedMaterial, baseWeight, injectStyle, keyGuard, printLayout, n
 //    that only fixes onto the rest of the robot is added when the robot gets there instead;
 //  - a chain or tank tread is one step: the whole loop, wrapped around its sprockets once all of them are on.
 const MAX_PER_STEP = 8;
-const CHAIN_LINK = '228-2500-230', TREAD_LINK = '228-2500-231', TREAD_PAD = '228-2500-239';
-const LOOP_TYPES = new Set([CHAIN_LINK, TREAD_LINK, TREAD_PAD]);
 const TOUCH = 1.0; // mm: boxes this close count as resting against each other
 const radialOff = (ln, p) => { const d = p.clone().sub(ln.p0); const t = d.dot(ln.a); return Math.sqrt(Math.max(0, d.lengthSq() - t * t)); };
-
-// Chain / tread loops: links in one plane, each next to the next; traction pads join the tread link they clip onto.
-function findLoops(parts) {
-  const links = parts.filter((p) => LOOP_TYPES.has(p.type));
-  if (!links.length) return [];
-  const at = new Map(), axis = new Map();
-  for (const p of links) { const M = new THREE.Matrix4().fromArray(p.m); at.set(p.uid, new THREE.Vector3().setFromMatrixPosition(M)); axis.set(p.uid, new THREE.Vector3().setFromMatrixColumn(M, 0).normalize()); }
-  const up = new Map(links.map((p) => [p.uid, p.uid]));
-  const find = (u) => { while (up.get(u) !== u) { up.set(u, up.get(up.get(u))); u = up.get(u); } return u; };
-  const join = (a, b) => { a = find(a); b = find(b); if (a !== b) up.set(a, b); };
-  const d = new THREE.Vector3();
-  for (const type of [CHAIN_LINK, TREAD_LINK]) {
-    const ls = links.filter((p) => p.type === type); if (ls.length < 2) continue;
-    // the pitch, from the links themselves: the usual distance to the nearest link in the same plane
-    const nn = ls.map((p) => { let best = Infinity; for (const q of ls) { if (q === p) continue; d.subVectors(at.get(q.uid), at.get(p.uid)); if (Math.abs(d.dot(axis.get(p.uid))) < 2) best = Math.min(best, d.length()); } return best; }).filter(Number.isFinite).sort((a, b) => a - b);
-    const pitch = nn.length ? nn[nn.length >> 1] : 6.35;
-    for (let i = 0; i < ls.length; i++) for (let j = i + 1; j < ls.length; j++) {
-      d.subVectors(at.get(ls[j].uid), at.get(ls[i].uid));
-      if (Math.abs(d.dot(axis.get(ls[i].uid))) < 2 && d.length() <= pitch * 1.7) join(ls[i].uid, ls[j].uid);
-    }
-  }
-  const treads = links.filter((p) => p.type === TREAD_LINK);
-  for (const p of links.filter((q) => q.type === TREAD_PAD)) {
-    let best = null, bd = 30; for (const t of treads) { const dd = at.get(t.uid).distanceTo(at.get(p.uid)); if (dd < bd) { bd = dd; best = t; } }
-    if (best) join(p.uid, best.uid);
-  }
-  const groups = new Map(); for (const p of links) { const r = find(p.uid); (groups.get(r) || groups.set(r, []).get(r)).push(p.uid); }
-  // which sprockets each loop goes round: link bars sit just inside the tooth tips, in the sprocket's plane
-  const sprockets = parts.map((p) => (/Sprocket/i.test(byId.get(p.type)?.name || '') ? sprocketInfo(p) : null)).filter(Boolean);
-  const v = new THREE.Vector3();
-  return [...groups.values()].map((uids, i) => {
-    const wraps = new Set();
-    for (const s of sprockets) {
-      let hits = 0;
-      for (const u of uids) {
-        if (doc.parts.get(u).type === TREAD_PAD) continue;
-        v.subVectors(at.get(u), s.center); const along = v.dot(s.axis); const radial = Math.sqrt(Math.max(0, v.lengthSq() - along * along));
-        if (Math.abs(along) < 4 && radial > s.tip - 9 && radial < s.tip + 4 && ++hits >= 2) { wraps.add(s.uid); break; }
-      }
-    }
-    const kind = uids.some((u) => doc.parts.get(u).type === TREAD_LINK) ? 'tread' : 'chain';
-    return { id: 'L:' + i, uids, wraps, kind };
-  });
-}
 
 export function generateSteps() {
   // game elements (balls, bean bags…) aren't part of the robot
@@ -219,7 +173,8 @@ export function generateSteps() {
         // among modules, the chassis is the one with the wheels on
         const wheeled = cands.filter((n) => n.unit && n.uids.some((u) => byId.get(doc.parts.get(u).type)?.cat === 'Wheels'));
         if (wheeled.length) cands = wheeled;
-        const seed = cands.sort((a, b) => { const za = a.zsum / a.uids.length, zb = b.zsum / b.uids.length; return za - zb > 2 ? 1 : zb - za > 2 ? -1 : baseScore(b) - baseScore(a); })[0];
+        const height = (n) => n.zsum / n.uids.length, low = Math.min(...cands.map(height)); // the biggest of the lowest ones
+        const seed = cands.filter((n) => height(n) <= low + 2).sort((a, b) => baseScore(b) - baseScore(a))[0];
         bfs(seed.id);
         push([seed], { first: firstStep, seed: true }); firstStep = false; continue;
       }

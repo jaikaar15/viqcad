@@ -42,24 +42,42 @@ export function load(data, { keepVersions = false, keepCode = false } = {}) {
   if (!keepVersions) doc.versions = data.versions || [];
 }
 
+/** A robot that came from outside (a file, a code, the library), made safe to load: damaged bits are left out, not trusted. */
+export function cleanRobot(data) {
+  if (!data || typeof data !== 'object' || !Array.isArray(data.parts)) throw new Error('not a robot file');
+  const list = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []), text = (v, most) => (typeof v === 'string' ? v.slice(0, most) : ''), nums = (v, n) => Array.isArray(v) && v.length === n && v.every(Number.isFinite);
+  const folders = new Map(); for (const f of list(data.folders)) if (typeof f.uid === 'string' && !folders.has(f.uid)) folders.set(f.uid, { ...f, name: text(f.name, 200) || 'Module' });
+  for (const f of folders.values()) { const seen = new Set([f.uid]); for (let q = f; q; q = folders.get(q.parent)) { if (q !== f && seen.has(q.uid)) { f.parent = null; break; } seen.add(q.uid); } if (!folders.has(f.parent)) f.parent = null; } // no module inside itself
+  const parts = [], used = new Set(); let lost = 0;
+  for (const p of data.parts) {
+    if (!p || typeof p !== 'object' || typeof p.type !== 'string' || !/^[\w.:-]{1,80}$/.test(p.type) || !nums(p.m, 16)) { lost++; continue; }
+    const id = typeof p.uid === 'string' && p.uid && !used.has(p.uid) ? p.uid : uid('p'); used.add(id);
+    parts.push({ ...p, uid: id, color: typeof p.color === 'string' && /^#?[\w-]{1,30}$/.test(p.color) ? p.color : null, folder: folders.has(p.folder) ? p.folder : null, hidden: !!p.hidden, locked: !!p.locked });
+  }
+  if (lost && !parts.length) throw new Error('its parts are damaged');
+  const comments = list(data.comments).filter((c) => typeof c.uid === 'string' && nums(c.pos, 3)).map((c) => ({ ...c, text: text(c.text, 5000) }));
+  const versions = list(data.versions).filter((v) => v.data && Array.isArray(v.data.parts)).flatMap((v) => { try { return [{ ...v, data: cleanRobot(v.data).data }]; } catch { return []; } });
+  return { data: { ...data, name: text(data.name, 200) || 'Untitled robot', meta: data.meta && typeof data.meta === 'object' ? data.meta : { created: Date.now() }, parts, folders: [...folders.values()], comments, bands: list(data.bands).filter((b) => typeof b.uid === 'string'), versions }, lost };
+}
+
 // ---------- history ----------
 const undoStack = [], redoStack = [];
 let lastSaved = null;
 /** all: the change swaps the whole robot, program included, so undoing it must bring the program back too. */
 export function checkpoint(label = 'Edit', { all = false } = {}) {
-  undoStack.push({ label, all, state: JSON.stringify(serialize()) });
+  undoStack.push({ label, all, versions: doc.versions, state: JSON.stringify(serialize()) });
   if (undoStack.length > 150) undoStack.shift();
   redoStack.length = 0;
 }
 export function undo() {
   const s = undoStack.pop(); if (!s) return null;
-  redoStack.push({ label: s.label, all: s.all, state: JSON.stringify(serialize()) });
-  load(JSON.parse(s.state), { keepVersions: true, keepCode: !s.all }); emit('undo'); return s.label;
+  redoStack.push({ label: s.label, all: s.all, versions: doc.versions, state: JSON.stringify(serialize()) });
+  load(JSON.parse(s.state), { keepVersions: true, keepCode: !s.all }); if (s.all) doc.versions = s.versions; emit('undo'); return s.label;
 }
 export function redo() {
   const s = redoStack.pop(); if (!s) return null;
-  undoStack.push({ label: s.label, all: s.all, state: JSON.stringify(serialize()) });
-  load(JSON.parse(s.state), { keepVersions: true, keepCode: !s.all }); emit('redo'); return s.label;
+  undoStack.push({ label: s.label, all: s.all, versions: doc.versions, state: JSON.stringify(serialize()) });
+  load(JSON.parse(s.state), { keepVersions: true, keepCode: !s.all }); if (s.all) doc.versions = s.versions; emit('redo'); return s.label;
 }
 export const canUndo = () => undoStack.length > 0;
 export const canRedo = () => redoStack.length > 0;
@@ -79,6 +97,11 @@ export function removeParts(uids) {
   for (const c of doc.comments.values()) if (c.part && !doc.parts.has(c.part)) c.part = null;
   for (const b of [...doc.bands.values()]) if (b.parts && b.parts.some((u) => uids.includes(u))) doc.bands.delete(b.uid);
 }
+/** The rubber bands and air tubes that sit only on these parts: they go along when the parts are copied. */
+export const bandsOn = (uids) => { const s = new Set(uids); return [...doc.bands.values()].filter((b) => b.parts?.length && b.parts.every((u) => s.has(u))).map((b) => JSON.parse(JSON.stringify(b))); };
+/** The same bands and tubes with other part ids (`now`: old id -> new id). */
+export const renameParts = (v, now) => (typeof v === 'string' ? now.get(v) ?? v : Array.isArray(v) ? v.map((x) => renameParts(x, now)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, renameParts(x, now)])) : v);
+export function addBands(list, now) { for (const b of list || []) { const n = { ...renameParts(b, now), uid: uid('b') }; doc.bands.set(n.uid, n); } }
 export function partMatrix(p, out = new THREE.Matrix4()) { return out.fromArray(p.m); }
 export function setPartMatrix(p, m) { p.m = m.toArray(); }
 
@@ -96,8 +119,8 @@ export function folderDescendants(fid) {
 }
 export function partsInFolder(fid) { const fs = folderDescendants(fid); return [...doc.parts.values()].filter((p) => fs.has(p.folder)); }
 export function removeFolder(fid, keepParts = true) {
-  const fs = folderDescendants(fid); const parentOf = doc.folders.get(fid)?.parent ?? null;
-  for (const p of [...doc.parts.values()]) if (fs.has(p.folder)) { if (keepParts) p.folder = parentOf; else doc.parts.delete(p.uid); }
+  const fs = folderDescendants(fid); const parentOf = doc.folders.get(fid)?.parent ?? null; const mine = [...doc.parts.values()].filter((p) => fs.has(p.folder));
+  if (keepParts) for (const p of mine) p.folder = parentOf; else removeParts(mine.map((p) => p.uid)); // bands and notes on them too
   for (const f of fs) doc.folders.delete(f);
 }
 

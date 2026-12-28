@@ -1,11 +1,11 @@
 // Edit operations: mirror, replace, colour, modules, parts list, mass.
 import * as THREE from 'three';
-import { doc, checkpoint, addPart, addFolder, emit } from './doc.js';
+import { doc, bandsOn, addBands, checkpoint, addPart, addFolder, emit } from './doc.js';
 import { vp, syncScene, worldBox, defaultColorFor } from './viewport.js';
 import { byId, catalog, loadDef, getDefSync, searchParts } from './library.js';
 import { selectedParts, select, attachGizmo } from './interact.js';
 import { connectionGraph, findOverlaps } from './snap.js';
-import { HALF, el, download, COLOR_NAMES } from './util.js';
+import { HALF, el, count, download, COLOR_NAMES } from './util.js';
 import { toast, modal } from './ui-core.js';
 import { thumbFor } from './thumbs.js';
 
@@ -73,18 +73,22 @@ export async function mirrorSelection(axis, copy) {
     if (!S) S = reflectLocal(def.mirrorAxis, def.mirrorCenter);
     const M = new THREE.Matrix4().fromArray(p.m);
     const out = F.clone().multiply(M).multiply(S);
-    results.push({ p, type, m: out });
+    results.push({ p, type, m: out, S });
   }
   checkpoint(copy ? 'Mirror copy' : 'Mirror');
-  const added = [];
+  const added = [], now = new Map(), turned = new Map(results.map((r) => [r.p.uid, r])), going = bandsOn(parts.map((p) => p.uid));
+  // a band's posts are kept in their part's own coordinates, and those are mirrored too
+  const posts = (b) => { for (const q of b.posts || []) { const r = turned.get(q.part); if (r) { q.p = new THREE.Vector3(...q.p).applyMatrix4(r.S).toArray(); q.a = new THREE.Vector3(...q.a).transformDirection(r.S).toArray(); } } };
+  if (copy) going.forEach(posts); else for (const b of doc.bands.values()) posts(b);
   for (const r of results) {
-    if (copy) added.push(addPart(r.type, r.m, { color: r.p.color, folder: r.p.folder }).uid);
+    if (copy) { const u = addPart(r.type, r.m, { color: r.p.color, folder: r.p.folder }).uid; added.push(u); now.set(r.p.uid, u); }
     else { r.p.m = r.m.toArray(); r.p.type = r.type; }
   }
+  if (copy) addBands(going, now);
   syncScene(); emit('edit');
   if (copy) select(added); else attachGizmo();
   const chiral = results.filter((r) => r.type !== r.p.type).length;
-  toast(`${copy ? 'Mirrored copy of' : 'Mirrored'} ${parts.length} part(s) across ${axis.toUpperCase()}` + (chiral ? ` · swapped ${chiral} left/right part(s)` : ''));
+  toast(`${copy ? 'Mirrored copy of' : 'Mirrored'} ${count(parts.length)} across ${axis.toUpperCase()}` + (chiral ? ` · swapped ${count(chiral, 'left/right part')}` : ''));
 }
 function reflectLocal(a, c) {
   const s = new THREE.Vector3(1, 1, 1); s.setComponent(a, -1); const t = new THREE.Vector3(); t.setComponent(a, 2 * c);
@@ -103,13 +107,14 @@ export function replaceDialog() {
     for (const p of searchParts(inp.value, info.cat === 'Electronics' ? null : null).slice(0, 120)) {
       const img = el('img', { class: 'thumb' }); thumbFor(p.id).then((u) => u && (img.src = u));
       const c = el('div', { class: 'card' + (p.id === info.id ? ' on' : '') }, img, el('div', { class: 'card-name' }, p.name));
-      c.onclick = () => { m.close(); replaceSelection(p.id); };
+      c.onclick = () => { m.close(); replaceSelection(p.id).catch(() => toast(`${p.name} didn't load, so nothing was replaced.`, 'warn', 5000)); };
       grid.append(c);
     }
+    if (!grid.firstChild) grid.append(el('div', { class: 'muted', style: { gridColumn: '1 / -1' } }, 'No part matches that. Try fewer words.'));
   };
   inp.oninput = render;
   const m = modal(`Replace ${parts.length > 1 ? parts.length + ' parts' : info.name}`, el('div', {}, el('div', { class: 'muted', style: { marginBottom: '8px' } }, 'Pick the new part. It keeps the hole it is plugged into.'), inp, grid), { width: 720 });
-  render(); setTimeout(() => inp.focus(), 30);
+  render(); setTimeout(() => { inp.focus(); inp.select(); }, 30); // typing starts a new search
 }
 export async function replaceSelection(newType) {
   const parts = selectedParts(); const nd = await loadDef(newType);
@@ -128,7 +133,7 @@ export async function replaceSelection(newType) {
     p.m = M.toArray(); p.type = newType;
   }
   syncScene(); emit('edit'); attachGizmo();
-  toast(`Replaced ${parts.length} part(s) with ${nd.name}`);
+  toast(`Replaced ${count(parts.length)} with ${nd.name}`);
 }
 
 // ---------- parts list & mass ----------

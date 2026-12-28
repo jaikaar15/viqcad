@@ -18,7 +18,8 @@ const rest = base.attributes.position.array as Float32Array;
 const nVert = rest.length / 3;
 {
   const uv = new Float32Array(nVert * 2);
-  for (let v = 0; v < nVert; v++) { uv[2 * v] = 0.5 - rest[3 * v] / BAG.len; uv[2 * v + 1] = rest[3 * v + 1] / BAG.wid + 0.5; } // u flipped so the logo isn't mirrored
+  // the underside is seen from the other side, so its print runs the other way (whole triangles, so none is torn at the rim)
+  for (let v = 0; v < nVert; v++) { const t = 9 * Math.floor(v / 3), side = rest[t + 2] + rest[t + 5] + rest[t + 8] < 0 ? -1 : 1; uv[2 * v] = 0.5 + (side * rest[3 * v]) / BAG.len; uv[2 * v + 1] = rest[3 * v + 1] / BAG.wid + 0.5; }
   base.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
 }
 // Segment centres along local X: centre (0), + flap (+SEG), - flap (-SEG). Blend over ±SEG/4 around each hinge.

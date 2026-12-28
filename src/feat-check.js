@@ -2,12 +2,12 @@
 // docked at the left of the viewport: every finding is a row, clicking it selects and frames the parts involved, and
 // the parts with problems are tinted red until the panel closes. Nothing here edits the document.
 import * as THREE from 'three';
-import { checks } from './features.js';
+import { checks, features } from './features.js';
 import { doc, onChange } from './doc.js';
 import { vp, fitView, applyLook } from './viewport.js';
 import { getDefSync, byId } from './library.js';
-import { select } from './interact.js';
-import { connectionGraph, overlapCount, worldBoxOf, partConn } from './snap.js';
+import { select, onApp } from './interact.js';
+import { connectionGraph, overlapCount, tireOnHub, TIRE_GRIP, stuckPins, worldBoxOf, partConn } from './snap.js';
 import { massOf } from './ops.js';
 import { el, PITCH } from './util.js';
 import { analyze, claimMotion, releaseMotion, partName, gearInfo, MOTOR_TYPE } from './feat-motion-kin.js';
@@ -32,8 +32,11 @@ export function init() {
   checks.drop = () => openCheck('drop');
   checks.mass = () => openCheck('mass');
   vp.onFrame.add(frame);
-  onChange(() => {
+  onApp((r) => { if (r === 'escape' && S.panel) closePanel(); });
+  window.addEventListener('cad-mode', () => { if (S.panel && features.codeOpen()) closePanel(); });   // it would cover Code mode's Run button
+  onChange((why) => {
     if (!S.kind) return;
+    if (why === 'load') return closePanel();   // another robot: these results aren't about it
     if (S.drop) abortDrop();
     clearTimeout(S.timer);
     S.timer = setTimeout(() => { if (S.kind && S.kind !== 'drop') run(S.kind); else if (S.kind === 'drop') markStale(); }, 350);
@@ -90,7 +93,7 @@ function render() {
 }
 function markStale() {
   if (!S.panel || S.kind !== 'drop') return;
-  S.result = prepareDrop(); render();
+  run('drop');
 }
 
 // red tint on offending parts; re-applied if something (hover, a scene sync) resets the look
@@ -200,6 +203,7 @@ function checkBuild() {
 function shaftCanSlide(p, es) {
   const own = es.filter((e) => e.male === p.uid && e.mt === 'S'); if (!own.length) return null;
   const info = byId.get(p.type); if (!info || info.cat !== 'Shafts') return null;
+  if (/Motor Snap Shaft/.test(info.name) && own.some((e) => doc.parts.get(e.female)?.type === MOTOR_TYPE && e.ft === 'A')) return null;   // its barbs lock it into the motor
   const axis = own[0].a.clone().normalize(); const o = new THREE.Vector3().fromArray(p.m, 12);
   const t = (v) => v.clone().sub(o).dot(axis);
   const blockers = [], grips = []; let plusStop = false, minusStop = false;
@@ -237,12 +241,15 @@ function checkOverlap() {
     for (let j = i + 1; j < list.length; j++) {
       const B = list[j]; if (B.b.min.x > A.b.max.x) break;
       if (!A.b.intersectsBox(B.b) || linked.has(A.p.uid + '|' + B.p.uid)) continue;
-      const n = overlapCount(A.def, A.M, B.def, B.M, 4);
-      if (n > 4) pairs.push({ a: A.p.uid, b: B.p.uid, deep: overlapCount(A.def, A.M, B.def, B.M, 120) > 120 });
+      const lim = tireOnHub(A.def, A.M, B.def, B.M) ? TIRE_GRIP : 4, n = overlapCount(A.def, A.M, B.def, B.M, lim);
+      if (n > lim) pairs.push({ a: A.p.uid, b: B.p.uid, deep: overlapCount(A.def, A.M, B.def, B.M, 120) > 120 });
     }
   }
+  // pins through the thin web of a gear or plate, which the test above can't see
+  const got = new Set(pairs.map((x) => x.a + '|' + x.b));
+  for (const k of stuckPins(edges)) { if (!k.through || got.has(k.male + '|' + k.female) || got.has(k.female + '|' + k.male)) continue; got.add(k.male + '|' + k.female); pairs.push({ a: k.male, b: k.female, deep: true, noHole: true }); }
   pairs.sort((x, y) => y.deep - x.deep);
-  const rows = pairs.map((x) => ({ level: 'bad', parts: [x.a, x.b], text: `${nameOf(x.a)} and ${nameOf(x.b)} overlap`, sub: x.deep ? 'They go right through each other.' : 'They dig into each other a little.' }));
+  const rows = pairs.map((x) => ({ level: 'bad', parts: [x.a, x.b], text: `${nameOf(x.a)} and ${nameOf(x.b)} overlap`, sub: x.noHole ? 'There is no hole there: turn the part until one of its holes is on the pin.' : x.deep ? 'They go right through each other.' : 'They dig into each other a little.' }));
   const summary = pairs.length ? { level: 'bad', text: `${plural(pairs.length, 'pair')} of parts overlap — real parts can't do that.` } : { level: 'ok', text: `No overlapping parts. Checked ${plural(list.length, 'part')}.` };
   return { summary, rows, tint: pairs.flatMap((x) => [x.a, x.b]), foot: 'Pins and shafts sitting in their holes, and gears meshing, are not counted.' };
 }
@@ -268,6 +275,7 @@ function preciseBox(parts) {
 const fmtIn = (mm) => (mm / IN).toFixed(1) + ' in';
 function checkMass() {
   const parts = [...doc.parts.values()].filter((p) => getDefSync(p.type));
+  if (!parts.length) return { summary: { level: 'info', text: 'Nothing to weigh: this computer doesn’t have the parts of this robot.' }, rows: [], tint: [] };
   let total = 0; const com = new THREE.Vector3(); const byType = new Map();
   for (const p of parts) {
     const m = massOf(p.type); total += m;
@@ -339,10 +347,10 @@ function dropPieces() {
   const comps = components(adj); const main = biggest(comps);
   const falling = [];
   for (const c of comps) if (c !== main) falling.push({ parts: c, why: 'loose' });
-  const weak = singlePinPieces(main, adj, edgesOf).sort((a, b) => b.parts.length - a.parts.length);
+  const weak = singlePinPieces(main || [], adj, edgesOf).sort((a, b) => b.parts.length - a.parts.length);
   const taken = new Set();
   for (const w of weak) { if (w.parts.some((u) => taken.has(u))) continue; w.parts.forEach((u) => taken.add(u)); falling.push({ parts: w.parts, why: 'pin', pin: w.pin }); }
-  const mainParts = main.filter((u) => !taken.has(u));
+  const mainParts = (main || []).filter((u) => !taken.has(u));
   return { main: mainParts, falling };
 }
 function prepareDrop() {
@@ -356,10 +364,10 @@ function prepareDrop() {
 }
 function startDrop() {
   if (S.drop) return;
-  claimMotion('drop', abortDrop);
-  const { main, falling } = dropPieces();
   const all = [...doc.parts.values()].filter((p) => getDefSync(p.type) && vp.meshes.get(p.uid));
   if (!all.length) return;
+  claimMotion('drop', abortDrop);
+  const { main, falling } = dropPieces();
   let minZ = Infinity; for (const p of all) minZ = Math.min(minZ, worldBoxOf(p).min.z);
   const lift = DROP_H - minZ;
   const mkPiece = (uids, kind) => {
@@ -451,7 +459,7 @@ function restoreDrop() {
   for (const pc of D.pieces) for (const r of pc.rest) { const mesh = vp.meshes.get(r.uid); const p = doc.parts.get(r.uid); if (mesh && p) { mesh.matrix.fromArray(p.m); mesh.matrixWorldNeedsUpdate = true; } }
   vp.needsRender = true; releaseMotion('drop');
 }
-function abortDrop() { if (!S.drop) return; restoreDrop(); if (S.kind === 'drop') { S.result = prepareDrop(); render(); } }
+function abortDrop() { if (!S.drop) return; restoreDrop(); if (S.kind === 'drop') run('drop'); }
 
 function injectStyles() {
   if (document.getElementById('chk-style')) return;

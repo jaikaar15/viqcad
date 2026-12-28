@@ -6,7 +6,7 @@ Build VEX IQ robots in your browser or on your Mac with the real VEX IQ parts. P
 
 ## Open it
 
-- **In your browser:** go to [viqcad.com](https://viqcad.com) on a computer. There's nothing to install and no account. Your robots stay in that browser and aren't uploaded, so clearing its data deletes them.
+- **In your browser:** go to [viqcad.com](https://viqcad.com) on a computer and click **Open the builder**. There's nothing to install and no account. Your robots stay in that browser and aren't uploaded unless you share one, so clearing its data deletes them.
 - **On a Mac:** [download the app](#download-and-updates) and double-click `VIQCAD.app`. Building with Codex works only here.
 
 Your work saves itself while you build. Use **File → Save robot file** to keep a `.iqcad` file. It opens in both.
@@ -46,6 +46,10 @@ Get the newest **VIQCAD-x.y.z.zip** from this project's GitHub **Releases** page
 | Use a different hole of the part you're holding | Tab |
 | Move or place freely, even inside other parts | Hold ⌥ Option (turning the magnet off with M only stops snapping) |
 | Move a part that's already placed | Drag it. It snaps again where you let go |
+| Put a beam on two or more pins | Point at one of the pins. The beam turns itself to reach the others, and the hint says how many it's on |
+| Swing a loose arm so a beam reaches both pins | S while placing |
+| Pin parts together | Pick a part that lies against another and press J |
+| Make a beam, plate, shaft or standoff longer or shorter | Click it and drag one of the round handles at its ends |
 | Move or turn exactly | W shows move arrows, E shows turn rings; step sizes are in the top bar |
 | Nudge | Arrow keys, Page Up/Down (half a pitch) |
 | Select everything that's connected | Double-click |
@@ -66,7 +70,7 @@ Gears, sprockets, pulleys, wheels, hubs, collars, spacers and washers go onto a 
 
 - **Parts:** every VEX IQ part from VEX's own CAD download (485, counting the electronics, the 7 pneumatic parts and the 200 mm travel omni wheel), with their real shapes and colours. Snap points (pin holes, axle holes, pins, shafts, hub rims, tire bores, air ports) are found automatically from the CAD geometry.
 - **Snapping:** pins into beams, face-to-face beam stacking, shafts through gears and hubs, collars and washers on shafts, tires onto hubs, standoffs, and pneumatic parts onto beams by their mounting pegs and holes.
-- **Graphics:** lighting with soft shadows, ambient occlusion, floor reflections (View menu), a yellow selection outline and a view cube.
+- **Graphics:** lighting with soft shadows, ambient occlusion (worked out once per part, so it costs almost nothing while you look around), floor reflections (View menu), a yellow selection outline and a view cube.
 - **Run motors** (Space): each Smart Motor gets a speed slider. Gears mesh at the right ratio and direction, chains drive sprockets, and linkages swing. Jams and stalls are explained in plain words.
 - **Code** (⌘E, or the Build / Code switch): write a VEX IQ Python program and watch the robot you built run it.
   - **Blocks, Python and a flowchart** are three views of one program. Change the blocks or the Python and the rest follow; show any two side by side.
@@ -84,8 +88,10 @@ Gears, sprockets, pulleys, wheels, hubs, collars, spacers and washers go onto a 
 - **Pictures** (P): any angle, up to 4K or transparent background, realistic, blueprint, cut in half, or four views on one sheet.
 - **Build instructions:** a step-by-step viewer with the parts needed for each step, read aloud, and print to PDF. Steps follow what holds each part on, so nothing is built in mid-air; folders that hold together are built as modules first, and each chain or tank tread is a single step once its sprockets are on. Also a printable parts list.
 - **Versions:** saved snapshots you can restore and compare, and a text share code you can paste.
+- **Recent robots:** File › Recent robots brings back the last 12 robots you replaced with New or Open.
 - **Notes** (C): pinned to parts, with resolve and reopen.
 - **Modules:** a library of saved sub-assemblies, with three starter ones.
+- **Community library:** lifts, claws, gearboxes and whole robots that you can open, take apart and change. **File → Share to the library…** sends one of yours; it goes up after someone has looked at it.
 - **Chains and tank treads:** built from real links around chosen sprockets, with slack reported.
 - **Rubber bands:** #32, #64 or #117B, with stretch shown.
 - **Pneumatics:**
@@ -108,6 +114,14 @@ node tools/build-site.mjs       # → dist/viqcad-site/ and dist/viqcad-site.zip
 `tools/build-parts.mjs` and the app's **Get VEX parts** screen share one converter (`src/partconv.js`), so both make identical parts. When `parts/` holds built parts (with `parts/bundled.js`), the app in this folder uses them directly; `VIQCAD_BUNDLE_PARTS=1 bash tools/make-app.sh` puts them inside the app, for your own copy only. Releases never include VEX's models: `tools/release.sh` refuses to package them. The STEP reader in `lib/occt/` is occt-import-js (LGPL-2.1, unmodified).
 
 The website version is the same app with a few changes in `src/feat-site.js`: the Codex button points to the Mac app, and it reminds people to save a file, because a website can only keep robots in the browser. [viqcad.com](https://viqcad.com) runs on Cloudflare Workers. To update it, open the `viqcad` project under **Workers & Pages** in Cloudflare, click **New deployment** and drop in the zip. For a new project, choose **Upload your static files**. `_headers` holds its security rules and `404.html` stops missing files from returning the home page.
+
+**The website** (`site/`) has the homepage at `/`, the builder at `/build`, the library at `/library` and the owner's review page at `/review`. The homepage's film is drawn live in the browser (`site/scene.js`). Its clouds are baked: `node tools/bake-clouds.mjs`, then open the address it prints. With `--vex-parts` its robot is `library/s-beach-robot.json`, packed by `tools/film-robot.mjs`; without VEX's parts it's a stand-in made from numbers (`site/kit.js`). The homepage's screenshots and the starter models' pictures are drawn from VEX's models, so they aren't in this repository; the build lists the ones that are missing. To try it all on your computer, library included:
+
+```bash
+node tools/serve-site.mjs --port=5240   # then open http://127.0.0.1:5240
+```
+
+**The library** is one small Cloudflare Worker with a database: see [cloud/README.md](cloud/README.md). Its starter models come from `tools/make-starters.mjs`, and `node tools/test-library.mjs` tests the Worker.
 
 Self-test the built app (writes results and a window snapshot, then quits). `VIQCAD_PARTS_DIR` keeps test parts out of your real folder, and `VIQCAD_SELFTEST_IMPORT` imports a zip served from localhost first:
 `VIQCAD_SELFTEST=/tmp/selftest.json VIQCAD_PARTS_DIR=/tmp/parts ./VIQCAD.app/Contents/MacOS/VIQCAD`

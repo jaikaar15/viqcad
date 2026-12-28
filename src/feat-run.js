@@ -1,15 +1,15 @@
 // Feature module: run (see features.js). A floating "Run motors" panel: every Smart Motor gets a speed slider, a
 // reverse switch and a name; Play/Pause (Space) turns the motors and everything they drive — shafts, gears, chains,
-// arms — in the viewport. Only the meshes move; the document is never touched, and every mesh goes back exactly
+// linkages, arms — in the viewport. Motors that are geared together turn each other, as on the real robot. Only the meshes move; the document is never touched, and every mesh goes back exactly
 // on Stop, on any change to the robot and when the panel closes.
 import * as THREE from 'three';
 import { features } from './features.js';
 import { doc, onChange } from './doc.js';
 import { vp, fitView } from './viewport.js';
 import { byId, getDefSync } from './library.js';
-import { select } from './interact.js';
+import { select, onApp } from './interact.js';
 import { el } from './util.js';
-import { analyze, jammed, gearInfo, claimMotion, releaseMotion, MOTOR_TYPE, partName } from './feat-motion-kin.js';
+import { analyze, gearInfo, claimMotion, releaseMotion, MOTOR_TYPE, partName } from './feat-motion-kin.js';
 
 const REAL_RPM = 120;           // Smart Motor at 100 %
 const SHOWN_RAD_PER_S = Math.PI; // 100 % on screen = one turn every 2 s (a quarter of the real speed)
@@ -17,16 +17,18 @@ const SHOWN_RAD_PER_S = Math.PI; // 100 % on screen = one turn every 2 s (a quar
 const S = {
   open: false, playing: false, panel: null, model: null, angles: null, rest: new Map(), touched: new Set(), applied: new Map(),
   settings: new Map(), // motor uid -> {speed, flip, name}
-  jam: null, dirty: false, stalled: new Set(),
+  real: null, dirty: false, stalled: new Set(), // real: the speeds the gearing allows (fractions of full speed)
 };
 
 export function init() {
   injectStyles();
   features.run = toggleRun;
   vp.onFrame.add(frame);
+  onApp((r) => { if (r === 'escape' && S.open && !document.querySelector('.chk-panel')) closePanel(); }); // Esc closes one panel at a time
+  window.addEventListener('cad-mode', () => { if (S.open && features.codeOpen()) closePanel(); });   // Code mode has its own Run
   // any change to the robot: put the meshes back now, re-read the model a moment later (edits can come in bursts)
   let t = 0;
-  onChange(() => { if (!S.open) return; restore(); S.playing = false; S.dirty = true; clearTimeout(t); t = setTimeout(() => { if (S.open && S.dirty) renderPanel(); }, 120); });
+  onChange((why) => { if (!S.open) return; if (why === 'load') return closePanel(); restore(); S.playing = false; S.dirty = true; clearTimeout(t); t = setTimeout(() => { if (S.open && S.dirty) renderPanel(); }, 120); });
 }
 
 // Space / toolbar ▶ / menu: open the panel and start; while it is open, play/pause.
@@ -58,12 +60,35 @@ function rebuild() {
   S.angles = new Float64Array(S.model.nm);
   S.rest.clear();
   for (const c of S.model.moving) for (const u of S.model.clusters.get(c).parts) { const p = doc.parts.get(u); if (p) S.rest.set(u, new THREE.Matrix4().fromArray(p.m)); }
-  S.model.motors.forEach((mo, i) => { if (!S.settings.has(mo.uid)) S.settings.set(mo.uid, { speed: 50, flip: false, name: 'Motor ' + (i + 1) }); });
+  const fresh = S.model.motors.filter((mo) => !S.settings.has(mo.uid));
+  for (const mo of fresh) S.settings.set(mo.uid, { speed: 50, flip: false, name: 'Motor ' + (mo.i + 1) });
+  if (fresh.length) agree(fresh);
   S.dirty = false;
-  updateJam();
+  updateReal();
 }
-const speedsNow = () => S.model.motors.map((mo) => { const s = S.settings.get(mo.uid); return (s.speed / 100) * (s.flip ? -1 : 1); });
-function updateJam() { S.jam = S.model ? jammed(S.model, speedsNow()) : null; S.stalled = new Set(); }
+// Motors geared together that nobody has set yet start out helping each other: some of them have to run in reverse, or
+// at another speed when the gearing between them isn't 1:1.
+function agree(fresh) {
+  const M = S.model; const isNew = new Set(fresh.map((m) => m.i));
+  for (const t of M.teams) {
+    if (t.length < 2 || t.length > 10 || !t.every((m) => isNew.has(m)) || t.some((m) => M.locked.has(m))) continue;
+    let best = null;
+    for (let bits = 0; bits < 1 << t.length; bits++) {
+      const want = new Float64Array(M.nm); let flips = 0; t.forEach((m, i) => { const f = (bits >> i) & 1; want[m] = f ? -1 : 1; flips += f; });
+      const got = M.settle(want); const off = t.reduce((a, m) => a + (got[m] - want[m]) ** 2, 0); if (!best || off < best.off - 1e-6 || (off < best.off + 1e-6 && flips < best.flips)) best = { off, flips, got, want };
+    }
+    const top = Math.max(...t.map((m) => Math.abs(best.got[m]))); if (top < 0.05) continue;
+    for (const m of t) { const st = S.settings.get(M.motors[m].uid); const v = (best.got[m] / top) * 50; st.flip = best.want[m] < 0; st.speed = Math.max(5, Math.round(Math.abs(v) / 5) * 5); }
+  }
+}
+const speedsNow = () => Float64Array.from(S.model.motors, (mo) => { const s = S.settings.get(mo.uid); return mo.out ? (s.speed / 100) * (s.flip ? -1 : 1) : 0; });
+function updateReal() { S.real = S.model ? S.model.settle(speedsNow()) : null; S.stalled = new Set(); }
+/** What a motor really does with these settings: 'off', 'locked', 'fight', 'shared' (held to another speed), 'follows' or 'ok'. */
+function stateOf(m) {
+  const want = speedsNow()[m], got = S.real[m];
+  if (S.model.locked.has(m)) return want ? 'locked' : 'off'; if (!want) return Math.abs(got) > 0.004 ? 'follows' : 'off';
+  if (got * want <= 0 || Math.abs(got) < 0.2 * Math.abs(want)) return 'fight'; return Math.abs(got - want) > 0.03 ? 'shared' : 'ok';
+}
 
 // ---------------- animation ----------------
 function play(on) {
@@ -82,23 +107,11 @@ function stopAndReset() {
 function frame(dt) {
   if (!S.open || !S.model) return;
   if (S.playing) {
-    const eff = S.jam ? S.jam.effective : speedsNow();
     const step = new Float64Array(S.angles.length); let any = false;
-    for (let m = 0; m < step.length; m++) if (eff[m] && !S.stalled.has(m)) { step[m] = eff[m] * SHOWN_RAD_PER_S * dt; any = true; }
+    for (let m = 0; m < step.length; m++) if (S.real[m] && !S.stalled.has(m)) { step[m] = S.real[m] * SHOWN_RAD_PER_S * Math.min(dt, 0.1); any = true; }
     if (any) {
-      const next = S.angles.map((a, m) => a + step[m]);
-      let res = S.model.pose(next);
-      if (!res.ok) {
-        // a linkage can't go further: move only the motors that still can, stall the others
-        const stalled = new Set(S.stalled);
-        for (let m = 0; m < step.length; m++) {
-          if (!step[m]) continue;
-          const one = Float64Array.from(S.angles); one[m] += step[m];
-          if (S.model.pose(one).ok) S.angles.set(one); else stalled.add(m);
-        }
-        if (stalled.size !== S.stalled.size) { S.stalled = stalled; refreshWarnings(); }
-        res = S.model.pose(S.angles);
-      } else S.angles.set(next);
+      const res = S.model.advance(S.angles, S.angles.map((a, m) => a + step[m])); S.angles.set(res.angles);
+      if (res.blocked.size) { S.stalled = new Set([...S.stalled, ...res.blocked]); refreshWarnings(); } // a linkage at the end of its travel
       applyPose(res); return;
     }
   }
@@ -107,7 +120,7 @@ function frame(dt) {
 }
 const sameMatrix = (e, a) => { for (let i = 0; i < 16; i++) if (Math.abs(e[i] - a[i]) > 1e-6) return false; return true; };
 function applyPose(res) {
-  const poses = (res || S.model.pose(S.angles)).mats;
+  const poses = (res || S.model.pose(S.angles)).mats; // the document itself stays as it is
   for (const [c, M] of poses) {
     for (const u of S.model.clusters.get(c).parts) {
       const mesh = vp.meshes.get(u); const R = S.rest.get(u); if (!mesh || !R) continue;
@@ -161,12 +174,7 @@ function renderPanel() {
     btn('btn run-stop', '■ Stop & reset', stopAndReset, 'Stop and put every part back where it was')));
   body.append(el('div', { class: 'run-note' }, `Shown 4× slower than real life so you can follow it: 100% = ${REAL_RPM} rpm on the real robot. Space plays or pauses.`));
 
-  // jams
-  const hit = S.jam ? S.jam.hit : [];
-  for (const mo of M.motors) if (mo.problem === 'locked') body.append(warnRow(`${nameOf(mo)}'s shaft is locked to the frame (it passes through a square hole in a part that doesn't turn), so the motor can't turn.`, [mo.uid, mo.out]));
-  for (const c of hit) body.append(warnRow(jamText(c), c.parts));
-  for (const m of S.stalled) body.append(warnRow(stallText(m), M.link ? M.link.F.flatMap((c) => M.clusters.get(c).parts) : []));
-
+  body.append(...warnings());
   M.motors.forEach((mo) => body.append(motorCard(mo)));
 }
 
@@ -176,17 +184,32 @@ function warnRow(text, uids) {
 function showParts(uids) { const u = uids.filter((x) => x && doc.parts.has(x)); if (!u.length) return; select(u); fitView(new Set(u)); }
 const short = (u) => { const p = doc.parts.get(u); if (!p) return 'a part'; const g = gearInfo(p.type); if (g) return `${g.N}T ${g.sprocket ? 'sprocket' : 'gear'}`; return partName(p); };
 const nameOf = (mo) => S.settings.get(mo.uid)?.name || 'Motor';
-function jamText(c) {
-  const stopped = S.jam ? [...S.jam.jam].map((i) => nameOf(S.model.motors[i])) : [];
-  const tail = stopped.length ? ` ${stopped.join(' and ')} ${stopped.length > 1 ? 'are' : 'is'} stopped.` : '';
-  const [a, b] = c.parts;
-  if (c.kind === 'gear') return `Jammed: the ${short(a)} and the ${short(b)} are being turned at two different speeds.` + tail;
-  if (c.kind === 'chain') return `Jammed: the chain between the ${short(a)} and the ${short(b)} is pulled two ways.` + tail;
-  if (c.kind === 'drive') { const mo = S.model.motors.find((m) => m.uid === a); return `Jammed: ${mo ? nameOf(mo) : 'a motor'}'s shaft is also turned by something else at a different speed.` + tail; }
-  return `Locked: the ${short(a)} and the ${short(b)} are pinned together but would have to move differently (a jam, or a linkage the simulator can't solve yet).` + tail;
+const names = (ms) => { const n = ms.map((m) => nameOf(S.model.motors[m])); return n.length < 2 ? n.join('') : n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1]; };
+const teamOf = (m) => S.model.teams.find((t) => t.includes(m)) || [m];
+function warnings() {
+  const M = S.model, out = [], done = new Set();
+  const byDiff = (c) => M.stuckDiffs.length > 0 && c.kind === 'gear' && c.parts.every((u) => BEVELS.test(partName(doc.parts.get(u)))); // said once, with the differential
+  for (const [m, c] of M.locked) if (c.kind === 'socket' || (stateOf(m) === 'locked' && !byDiff(c))) out.push(warnRow(lockText(m, c), [M.motors[m].uid, ...c.parts]));
+  for (const mo of M.motors) {
+    if (done.has(mo.i) || stateOf(mo.i) !== 'fight') continue; const t = teamOf(mo.i).filter((m) => speedsNow()[m]); t.forEach((m) => done.add(m));
+    out.push(warnRow(`${names(t)} are geared together but push against each other, so they stall. Press Reverse on one of them.`, t.map((m) => M.motors[m].uid)));
+  }
+  if (M.stuckDiffs.length) {
+    const n = M.stuckDiffs.length, jammed = [...M.locked].filter(([, c]) => byDiff(c)).map(([m]) => m);
+    out.push(warnRow(`${n > 1 ? `${n} differentials are` : 'The differential is'} locked: the two inner bevel gears are on one shaft, but they have to turn opposite ways. So the two sides can only turn together${jammed.length ? `, and that jams ${names(jammed)}` : ''}. Take out one of the two inner gears${n > 1 ? ' in each' : ''}; a differential works with one.`, M.stuckDiffs.flatMap((d) => [d.uid, ...d.inner])));
+  }
+  const st = [...S.stalled]; while (st.length) { const t = teamOf(st[0]); const mine = st.filter((m) => t.includes(m)); for (const m of mine) st.splice(st.indexOf(m), 1); out.push(warnRow(`${names(mine)} stopped: what ${mine.length > 1 ? 'they drive' : 'it drives'} can't go any further this way. Reverse ${mine.length > 1 ? 'them' : 'it'} (or Stop & reset) to bring it back.`, linkParts(mine))); }
+  return out;
 }
-
-const stallText = (m) => `${nameOf(S.model.motors[m])} stalled: the linkage it drives can't go any further this way. Reverse it (or Stop & reset) to bring it back.`;
+const linkParts = (ms) => [...new Set(ms.flatMap((m) => S.model.flow(m).filter((x) => S.model.linked.has(x.cid)).flatMap((x) => S.model.clusters.get(x.cid).parts)))];
+function lockText(m, c) {
+  const who = nameOf(S.model.motors[m]); const [a, b] = c.parts;
+  if (c.kind === 'socket') return `${who}'s shaft is locked to the frame (it passes through a square hole in a part that doesn't turn), so the motor can't turn.`;
+  if (c.kind === 'gear') return `${who} is jammed: the ${short(a)} and the ${short(b)} would have to turn at two different speeds.`;
+  if (c.kind === 'chain') return `${who} is jammed: the chain between the ${short(a)} and the ${short(b)} is pulled two ways.`;
+  if (c.kind === 'drive') return `${who} is jammed: something else holds its shaft still.`;
+  return `${who} is locked: the ${short(a)} and the ${short(b)} it drives are pinned so that they can't move.`;
+}
 
 function motorCard(mo) {
   const s = S.settings.get(mo.uid);
@@ -196,18 +219,18 @@ function motorCard(mo) {
   const drives = el('div', { class: 'run-drives' });
   const refresh = () => {
     pct.textContent = fmtPct(s.speed);
-    const eff = s.speed * (s.flip ? -1 : 1);
-    const stopped = S.jam && S.jam.jam.has(mo.i) && eff;
-    rpmLine.textContent = !mo.out ? 'Nothing in the square socket yet — push a shaft into it.' : eff === 0 ? 'Stopped (0%)' : stopped ? 'Jammed — not turning' :
-      `${Math.round(Math.abs(eff) / 100 * REAL_RPM)} rpm, ${eff > 0 ? 'counter-clockwise' : 'clockwise'} looking at the shaft side`;
-    rpmLine.classList.toggle('bad', !!stopped);
+    const st = stateOf(mo.i), eff = S.real[mo.i] * 100; const others = names(teamOf(mo.i).filter((m) => m !== mo.i)); const stopped = st === 'locked' || st === 'fight';
+    const turning = `${Math.round((Math.abs(eff) / 100) * REAL_RPM)} rpm, ${eff > 0 ? 'counter-clockwise' : 'clockwise'} looking at the shaft side`;
+    rpmLine.textContent = !mo.out ? 'Nothing in the square socket yet — push a shaft into it.' : st === 'off' ? 'Stopped (0%)' : st === 'locked' ? 'Jammed — not turning' : st === 'fight' ? `Stalled against ${others}` :
+      st === 'follows' ? `Turned by ${others}: ${turning}` : st === 'shared' ? `${turning} (held to that by ${others})` : turning;
+    rpmLine.classList.toggle('bad', stopped);
     drives.innerHTML = ''; drives.append(...driveRows(mo, stopped ? 0 : eff));
   };
-  slider.addEventListener('input', () => { s.speed = +slider.value; updateJam(); refreshWarnings(); });
+  slider.addEventListener('input', () => { s.speed = +slider.value; updateReal(); refreshWarnings(); });
   slider.addEventListener('change', () => slider.blur());
-  slider.addEventListener('dblclick', () => { s.speed = 0; slider.value = 0; updateJam(); refreshWarnings(); });
+  slider.addEventListener('dblclick', () => { s.speed = 0; slider.value = 0; updateReal(); refreshWarnings(); });
   const name = el('input', { class: 'inp run-name', value: s.name, title: 'Motor name', onchange: (e) => { s.name = e.target.value.trim() || s.name; e.target.value = s.name; }, onkeydown: (e) => { if (e.key === 'Enter' || e.key === 'Escape') e.target.blur(); } });
-  const flip = btn('btn small run-flip' + (s.flip ? ' on' : ''), '⇄ Reverse', () => { s.flip = !s.flip; flip.classList.toggle('on', s.flip); updateJam(); refreshWarnings(); }, 'Turn this motor the other way');
+  const flip = btn('btn small run-flip' + (s.flip ? ' on' : ''), '⇄ Reverse', () => { s.flip = !s.flip; flip.classList.toggle('on', s.flip); updateReal(); refreshWarnings(); }, 'Turn this motor the other way');
   const card = el('div', { class: 'run-motor' },
     el('div', { class: 'run-mrow' }, name, flip, btn('icon-btn run-find', '◎', () => showParts([mo.uid, mo.out]), 'Show this motor')),
     el('div', { class: 'run-mrow' }, slider, pct),
@@ -222,76 +245,53 @@ function refreshWarnings() {
   const body = P.querySelector('.run-body'); if (!body) return;
   body.querySelectorAll('.run-warn').forEach((w) => w.remove());
   const anchor = body.querySelector('.run-motor');
-  const rows = [];
-  for (const mo of S.model.motors) if (mo.problem === 'locked') rows.push(warnRow(`${nameOf(mo)}'s shaft is locked to the frame (it passes through a square hole in a part that doesn't turn), so the motor can't turn.`, [mo.uid, mo.out]));
-  for (const c of S.jam ? S.jam.hit : []) rows.push(warnRow(jamText(c), c.parts));
-  for (const m of S.stalled) rows.push(warnRow(stallText(m), S.model.link ? S.model.link.F.flatMap((c) => S.model.clusters.get(c).parts) : []));
-  for (const r of rows) body.insertBefore(r, anchor);
+  for (const r of warnings()) body.insertBefore(r, anchor);
   for (const card of body.querySelectorAll('.run-motor')) card.dispatchEvent(new Event('jam'));
 }
 const fmtPct = (v) => (v > 0 ? '+' : '') + v + '%';
 const fmtNum = (x) => (Math.abs(x - Math.round(x)) < 0.02 ? String(Math.round(x)) : x.toFixed(x < 10 ? 2 : 1).replace(/0+$/, '').replace(/\.$/, ''));
 
-// What a motor drives: walk the power flow (motor -> shaft -> gears/chains -> ...) and describe each moving group.
+// What a motor drives: follow the power flow (motor -> shaft -> gears/chains -> ...) and describe each moving group.
 function driveRows(mo, eff) {
-  const M = S.model; if (!mo.out) return [];
-  const start = M.clusterOf(mo.out);
-  const st0 = M.state.get(start);
-  if (st0 && !(st0.why === 'motor' && st0.motor === mo.i) && mo.problem !== 'locked') {
-    // this motor's shaft is already turned by another motor (directly or through gears): they have to agree
-    const others = M.motors.filter((o) => o !== mo && M.omegaOf.get(start)?.[o.i]?.length() > 1e-9).map(nameOf);
-    return [el('div', { class: 'run-sub' }, others.length ? `Shares its shaft with ${others.join(' and ')} — they must turn it at the same speed and the same way, or they jam.` : 'Its shaft is held still by the rest of the robot.')];
-  }
-  const kids = new Map(); for (const [c, s] of M.state) if (s.from != null) (kids.get(s.from) || kids.set(s.from, []).get(s.from)).push(c);
-  const order = []; const seen = new Set([start]); const q = [start];
-  while (q.length) { const c = q.shift(); order.push(c); for (const k of kids.get(c) || []) if (!seen.has(k)) { seen.add(k); q.push(k); } }
-  // a linkage it moves is listed as a whole (its rocker hangs off the frame, not off this motor's parts)
-  const L = M.link; if (L && L.F.some((c) => seen.has(c))) for (const c of L.F) if (!seen.has(c)) { seen.add(c); order.push(c); }
-  const rows = []; let hidden = 0;
-  const md = mo.line.d;
+  const M = S.model; if (!mo.out || mo.problem) return [];
+  const flow = M.flow(mo.i); const kids = new Map(); for (const x of flow) if (x.from != null) (kids.get(x.from) || kids.set(x.from, []).get(x.from)).push(x.cid);
+  const rows = []; let hidden = 0; const md = mo.line.d; const others = teamOf(mo.i).filter((m) => m !== mo.i);
+  const label = new Map(flow.map((x, i) => [x.cid, clusterLabel(x.cid, i === 0)]));
   // a "final" part: nothing it drives further down the line is worth naming
-  const isLeaf = (c, depth = 0) => !(kids.get(c) || []).some((k) => { const w = M.omegaOf.get(k); if (!w || w[mo.i].length() < 1e-9 || depth > 50) return false; return clusterLabel(k, false) || !isLeaf(k, depth + 1); });
-  for (const c of order) {
-    const inLink = L && L.idx.has(c);
-    const w = M.omegaOf.get(c)?.[mo.i]; if (!inLink && (!w || w.length() < 1e-9)) continue;
-    const label = clusterLabel(c, c === start);
-    if (!label) continue;
-    if (rows.length >= 8) { hidden++; continue; }
-    if (inLink) {
-      rows.push(el('div', { class: 'run-drive final', title: 'Click to show these parts', onclick: () => showParts(M.clusters.get(c).parts) },
-        el('span', { class: 'run-arrow' }, '◆'), el('span', { class: 'run-dname' }, label), el('span', { class: 'run-dinfo' }, 'swings as part of a linkage')));
-      continue;
-    }
-    const k = w.dot(md); const par = Math.abs(k) > 0.999 * w.length();
-    const a = w.length();
+  const isLeaf = (c, depth = 0) => !(kids.get(c) || []).some((k) => depth < 50 && (label.get(k) || !isLeaf(k, depth + 1)));
+  const show = (uids, leaf, name, info) => { if (rows.length >= 8) { hidden++; return; } rows.push(el('div', { class: 'run-drive' + (leaf ? ' final' : ''), title: 'Click to show these parts', onclick: () => showParts(uids) }, el('span', { class: 'run-arrow' }, leaf ? '◆' : '•'), el('span', { class: 'run-dname' }, name), el('span', { class: 'run-dinfo' }, info))); };
+  for (const { cid } of flow) {
+    const name = label.get(cid); if (!name) continue; const parts = M.clusters.get(cid).parts;
+    if (M.linked.has(cid)) { show(parts, true, name, 'swings as part of a linkage'); continue; }
+    const w = M.speedOf(cid, mo.i); const k = w.dot(md), a = w.length(); const par = Math.abs(k) > 0.999 * a; if (a < 1e-6) { show(parts, isLeaf(cid), name, 'stays still'); continue; }
     const ratio = Math.abs(a - 1) < 0.005 ? 'same speed' : a < 1 ? `${fmtNum(1 / a)}:1 slower` : `${fmtNum(a)}:1 faster`;
     const dir = !par ? 'turns on another axis' : k > 0 ? 'turns the same way' : 'turns the other way';
-    const rpm = eff ? ` · ${fmtNum(Math.abs(eff) / 100 * REAL_RPM * a)} rpm` : '';
-    const leaf = isLeaf(c);
-    rows.push(el('div', { class: 'run-drive' + (leaf ? ' final' : ''), title: 'Click to show these parts', onclick: () => showParts(M.clusters.get(c).parts) },
-      el('span', { class: 'run-arrow' }, leaf ? '◆' : '•'), el('span', { class: 'run-dname' }, label), el('span', { class: 'run-dinfo' }, `${ratio}, ${dir}${rpm}`)));
+    show(parts, isLeaf(cid), name, `${ratio}, ${dir}${eff ? ` · ${fmtNum((Math.abs(eff) / 100) * REAL_RPM * a)} rpm` : ''}`);
   }
+  for (const b of M.belts) { const v = Math.abs(M.beltSpeed(b, mo.i)); if (v > 1e-6) show(b.uids, true, `${b.kind === 'tread' ? 'Tank tread' : 'Chain'}, ${b.count} links`, `runs round ${b.wraps} sprocket${b.wraps > 1 ? 's' : ''}${eff ? ` · ${Math.round(v * (Math.abs(eff) / 100) * (REAL_RPM / 60) * 2 * Math.PI)} mm a second` : ''}`); }
   if (!rows.length) rows.push(el('div', { class: 'run-sub' }, 'The shaft turns, but nothing is on it yet.'));
   if (hidden) rows.push(el('div', { class: 'run-sub' }, `…and ${hidden} more moving group${hidden > 1 ? 's' : ''}`));
-  return [el('div', { class: 'run-dhead' }, 'Drives'), ...rows];
+  const tied = others.length ? [el('div', { class: 'run-sub' }, `Geared together with ${names(others)}: they turn each other.`)] : [];
+  return [...tied, el('div', { class: 'run-dhead' }, 'Drives'), ...rows];
 }
+const BEVELS = /^\d+ Tooth .*Bevel Gear|^Differential Gear/;
 const SKIP_CATS = new Set(['Pins', 'Shafts']);
 function clusterLabel(c, isOutput) {
   const parts = S.model.clusters.get(c).parts.map((u) => doc.parts.get(u)).filter(Boolean);
   const bits = []; const counts = new Map();
   const add = (s) => counts.set(s, (counts.get(s) || 0) + 1);
-  for (const p of parts) { const g = gearInfo(p.type); if (g) add(`${g.N}T ${g.sprocket ? 'sprocket' : 'gear'}`); }
+  for (const p of parts) { const g = gearInfo(p.type); if (g) add(`${g.N}T ${g.sprocket ? 'sprocket' : 'gear'}`); else if (BEVELS.test(partName(p))) add(/^Diff/.test(partName(p)) ? 'Differential' : `${parseInt(partName(p), 10)}T bevel gear`); }
   for (const p of parts) { const n = partName(p); if (!gearInfo(p.type) && /Wheel|Tire|Tread|Hub/.test(n)) add(/Hub/.test(n) && parts.some((q) => /Tire/.test(partName(q))) ? null : n.replace(/ \(.*\)$/, '')); }
   counts.delete(null);
   for (const [s, n] of counts) bits.push(n > 1 ? `${n}× ${s}` : s);
   // the biggest other structural part (an arm, a claw...)
   let big = null, bv = 0;
   for (const p of parts) {
-    if (p.type === MOTOR_TYPE || gearInfo(p.type)) continue;
-    const info = byId.get(p.type); if (!info || SKIP_CATS.has(info.cat) || /Wheel|Tire|Tread|Hub/.test(info.name)) continue;
+    if (p.type === MOTOR_TYPE || gearInfo(p.type) || BEVELS.test(partName(p))) continue;
+    const info = byId.get(p.type); if (!info || SKIP_CATS.has(info.cat) || /Wheel|Tire|Tread|Hub|Standoff|Spacer|Washer|Collar|Anchor/.test(info.name)) continue;
     const v = getDefSync(p.type)?.vol || 0; if (v > bv) { bv = v; big = p; }
   }
-  if (big) { const others = parts.filter((p) => p !== big && !gearInfo(p.type) && !SKIP_CATS.has(byId.get(p.type)?.cat) && !/Wheel|Tire|Tread|Hub/.test(partName(p))).length; bits.push(partName(big) + (others ? ` + ${others} more` : '')); }
+  if (big) { const others = parts.filter((p) => p !== big && !gearInfo(p.type) && !BEVELS.test(partName(p)) && !SKIP_CATS.has(byId.get(p.type)?.cat) && !/Wheel|Tire|Tread|Hub/.test(partName(p))).length; bits.push(partName(big) + (others ? ` + ${others} more` : '')); }
   if (!bits.length) return isOutput ? 'Motor shaft' : null;
   return bits.slice(0, 3).join(' + ');
 }

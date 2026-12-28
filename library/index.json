@@ -1,0 +1,51 @@
+[
+ {
+  "id": "s-beach-robot",
+  "title": "Beach robot",
+  "cat": "drivetrain",
+  "about": "The one from the homepage: four-wheel drive, a lift geared 5 to 1 on both sides, and a long pen. Run its motors, then make it yours.",
+  "parts": 158
+ },
+ {
+  "id": "s-omni-drivetrain",
+  "title": "Geared omni drivetrain",
+  "cat": "drivetrain",
+  "about": "Four omni wheels, two motors. The big gear between the wheels turns front and back together.",
+  "parts": 85
+ },
+ {
+  "id": "s-four-bar-lift",
+  "title": "Four-bar lift",
+  "cat": "lift",
+  "about": "The fork stays level all the way up because its two arms are the same length. Geared 5 to 1, so one motor can hold it.",
+  "parts": 51
+ },
+ {
+  "id": "s-gear-claw",
+  "title": "Geared claw",
+  "cat": "claw",
+  "about": "One motor, two meshed gears: the fingers always open and close together.",
+  "parts": 40
+ },
+ {
+  "id": "s-gearbox",
+  "title": "25 to 1 gearbox",
+  "cat": "gears",
+  "about": "Two 5 to 1 stages in one narrow frame. The drum turns once for every 25 turns of the motor.",
+  "parts": 27
+ },
+ {
+  "id": "s-crank-rocker",
+  "title": "Crank and rocker",
+  "cat": "other",
+  "about": "A motor that never changes direction swings the long arm back and forth. Change the lengths and watch the swing change.",
+  "parts": 21
+ },
+ {
+  "id": "s-scissor-lift",
+  "title": "Scissor lift",
+  "cat": "lift",
+  "about": "Two gears spread the bottom arms, and every stage above follows. Try adding another one.",
+  "parts": 35
+ }
+]

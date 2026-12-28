@@ -1,46 +1,26 @@
+// The app icon: the wheel from the homepage (site/home.html), in gold on a dark tile. Writes native/AppIcon.icns.
+//   swift native/make-icon.swift
+// The website's icon.png is made from the .icns (tools/build-site.mjs).
 import AppKit
-let S: CGFloat = 1024
-let img = NSImage(size: NSSize(width: S, height: S))
-img.lockFocus()
-let ctx = NSGraphicsContext.current!.cgContext
-let tile = NSBezierPath(roundedRect: NSRect(x: 52, y: 52, width: 920, height: 920), xRadius: 205, yRadius: 205)
-tile.addClip()
-NSGradient(colors: [NSColor(srgbRed: 0.13, green: 0.14, blue: 0.17, alpha: 1), NSColor(srgbRed: 0.05, green: 0.06, blue: 0.07, alpha: 1)])!.draw(in: tile.bounds, angle: -90)
-// grid
-ctx.setStrokeColor(NSColor(white: 1, alpha: 0.05).cgColor); ctx.setLineWidth(2)
-for i in stride(from: 52, through: 972, by: 46) {
-  ctx.move(to: CGPoint(x: i, y: 52)); ctx.addLine(to: CGPoint(x: i, y: 972))
-  ctx.move(to: CGPoint(x: 52, y: i)); ctx.addLine(to: CGPoint(x: 972, y: i))
+
+/// The wheel on a tile, drawn for one size. Small icons get thicker lines, or the spokes would fade away.
+func icon(_ px: Int) -> NSBitmapImageRep {
+  let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+  NSGraphicsContext.saveGraphicsState(); defer { NSGraphicsContext.restoreGraphicsState() }
+  NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep); let c = NSGraphicsContext.current!.cgContext
+  c.scaleBy(x: CGFloat(px) / 1024, y: CGFloat(px) / 1024)
+  let tile = NSBezierPath(roundedRect: NSRect(x: 52, y: 52, width: 920, height: 920), xRadius: 205, yRadius: 205)
+  NSGradient(colors: [NSColor(srgbRed: 0.15, green: 0.16, blue: 0.19, alpha: 1), NSColor(srgbRed: 0.05, green: 0.06, blue: 0.07, alpha: 1)])!.draw(in: tile, angle: -90)
+  // the wheel, in the homepage's units: a rim of 42, a hub of 9 and six spokes between them
+  c.translateBy(x: 512, y: 512); c.scaleBy(x: 6.9, y: 6.9); c.setLineCap(.round); c.setLineWidth(px <= 16 ? 12 : px <= 32 ? 10 : px <= 64 ? 9 : 8)
+  c.setStrokeColor(NSColor(srgbRed: 1, green: 0.76, blue: 0.1, alpha: 1).cgColor)
+  for r in [42.0, 9.0] { c.strokeEllipse(in: CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r)) }
+  for i in 0..<6 { let a = (Double(i) * 60 + 30) * .pi / 180; c.move(to: CGPoint(x: 9 * cos(a), y: 9 * sin(a))); c.addLine(to: CGPoint(x: 42 * cos(a), y: 42 * sin(a))) }
+  c.strokePath(); return rep
 }
-ctx.strokePath()
-// gear
-let c = CGPoint(x: 512, y: 512)
-let gear = NSBezierPath()
-let teeth = 12
-for i in 0..<teeth {
-  let a0 = CGFloat(i) / CGFloat(teeth) * 2 * .pi
-  let w = 2 * CGFloat.pi / CGFloat(teeth)
-  let pts: [(CGFloat, CGFloat)] = [(0.0, 280), (0.18, 280), (0.28, 355), (0.58, 355), (0.68, 280)]
-  for (k, p) in pts.enumerated() {
-    let a = a0 + p.0 * w * 1.5 - 0.0
-    let pt = CGPoint(x: c.x + cos(a) * p.1, y: c.y + sin(a) * p.1)
-    if i == 0 && k == 0 { gear.move(to: pt) } else { gear.line(to: pt) }
-  }
-}
-gear.close()
-gear.append(NSBezierPath(ovalIn: NSRect(x: c.x - 120, y: c.y - 120, width: 240, height: 240)).reversed)
-NSColor(srgbRed: 1.0, green: 0.8, blue: 0.1, alpha: 1).setFill()
-gear.windingRule = .evenOdd
-gear.fill()
-// green beam
-ctx.saveGState()
-ctx.translateBy(x: c.x, y: c.y); ctx.rotate(by: -.pi / 4)
-let beam = NSBezierPath(roundedRect: NSRect(x: -400, y: -48, width: 800, height: 96), xRadius: 48, yRadius: 48)
-for i in 0..<7 { beam.append(NSBezierPath(ovalIn: NSRect(x: -330 + CGFloat(i) * 110 - 20, y: -20, width: 40, height: 40)).reversed) }
-beam.windingRule = .evenOdd
-NSColor(srgbRed: 0.18, green: 0.8, blue: 0.4, alpha: 1).setFill()
-beam.fill()
-ctx.restoreGState()
-img.unlockFocus()
-let rep = NSBitmapImageRep(data: img.tiffRepresentation!)!
-try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent(), set = FileManager.default.temporaryDirectory.appendingPathComponent("viqcad-\(ProcessInfo.processInfo.processIdentifier).iconset")
+try FileManager.default.createDirectory(at: set, withIntermediateDirectories: true); defer { try? FileManager.default.removeItem(at: set) }
+for s in [16, 32, 128, 256, 512] { for k in [1, 2] { try icon(s * k).representation(using: .png, properties: [:])!.write(to: set.appendingPathComponent("icon_\(s)x\(s)\(k == 2 ? "@2x" : "").png")) } }
+let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil"); p.arguments = ["-c", "icns", set.path, "-o", here.appendingPathComponent("AppIcon.icns").path]; try p.run(); p.waitUntilExit()
+guard p.terminationStatus == 0 else { fatalError("iconutil could not write the icon") }
+print("wrote native/AppIcon.icns")

@@ -287,6 +287,7 @@ export function init() {
   ensureLayer();
   // remember where the last click / right-click landed (for "Add note" from the context menu)
   vp.renderer.domElement.addEventListener('pointerdown', (e) => { lastDown = { clientX: e.clientX, clientY: e.clientY }; }, true);
-  onChange(() => { syncPins(); if (notesHost && notesHost.offsetParent) renderNotes(); });
+  window.addEventListener('cad-mode', () => { if (features.codeOpen()) { cancelPicking(); closePop(); } });
+  onChange((why) => { if (why === 'load') { cancelPicking(); closePop(); } syncPins(); if (notesHost && notesHost.offsetParent) renderNotes(); });
   syncPins();
 }

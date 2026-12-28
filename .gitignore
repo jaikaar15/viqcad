@@ -15,6 +15,9 @@
 /parts/*
 !/parts/catalog.js
 /assets/
+# Pictures drawn from VEX's models: the homepage's screenshots and the starter models' thumbnails
+/site/img/*.jpg
+/library/*.webp
 
 # Local tooling and scratch
 /node_modules/

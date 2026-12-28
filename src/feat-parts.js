@@ -49,7 +49,10 @@ async function collect(fileList, note) {
     for (const z of entries) {
       if (junk(z.name)) continue;
       if (isStep(z.name)) out.push({ ...split(z.name), bytes: () => z.bytes() });
-      else if (isZip(z.name) && depth < 2) await addZip(await z.bytes(), z.name, depth + 1);
+      else if (isZip(z.name) && depth < 2) {
+        let inner; try { inner = await z.bytes(); } catch (e) { note(`Skipped ${z.name}: ${e.message}.`); continue; }   // the rest of the download is still good
+        await addZip(inner, z.name, depth + 1);
+      }
     }
   };
   for (const { file, path } of fileList) {
@@ -94,7 +97,7 @@ function match(steps) {
     if (!id) { unknown.push(s.base); continue; }
     if (seen.has(id)) continue;
     seen.add(id);
-    const name = entry ? entry.name : info.name;
+    const name = entry ? entry.name : info.name || info.partNo;
     const cat = entry ? entry.cat : category(info.name);
     jobs.push({ step: s, meta: { id, name, partNo: entry ? entry.partNo : info.partNo, cat, file: (s.dir ? s.dir + '/' : '') + s.base }, known: !!entry });
   }
@@ -176,14 +179,14 @@ function open() {
       const { made, failed } = await convert(jobs, ui);
       bar.firstChild.style.width = '100%';
       const mins = (performance.now() - t0) / 60000;
-      status.textContent = (ui.cancelled ? `Stopped. Kept the ${nParts(made.length)} made so far.` : `Done: ${nParts(made.length)} made`) + (mins >= 1 ? ` in ${mins.toFixed(0)} min.` : '.');
+      status.textContent = ui.cancelled ? `Stopped. Kept the ${nParts(made.length)} made so far.` : `Done: ${nParts(made.length)} made${mins >= 1 ? ` in ${mins.toFixed(0)} min` : ''}.`;
       if (failed.length) note(`${failed.length} couldn't be read: ${failed.slice(0, 6).join('; ')}${failed.length > 6 ? '…' : ''}`);
-      if (unknown.length) note(`${unknown.length} STEP files weren't VEX IQ parts and were left out.`);
+      if (unknown.length) note(unknown.length === 1 ? "1 STEP file wasn't a VEX IQ part and was left out." : `${unknown.length} STEP files weren't VEX IQ parts and were left out.`);
       if (!ui.cancelled) {
         const missing = catalog.filter((p) => !p.hidden && /^228-/.test(p.partNo || '') && !isAvailable(p.id));
         const elec = missing.filter((p) => p.cat === 'Electronics' || p.cat === 'Pneumatics').length;
-        if (elec) note(`Still missing ${elec} electronics and pneumatics parts (Brain, motors, sensors…). On VEX's page they're separate downloads; drop them here too.`);
-        if (missing.length > elec) note(`Still missing ${missing.length - elec} other parts: ${missing.filter((p) => p.cat !== 'Electronics' && p.cat !== 'Pneumatics').slice(0, 5).map((p) => p.name).join(', ')}${missing.length - elec > 5 ? '…' : ''}`);
+        if (elec) note(`Still missing ${nParts(elec, 'electronics and pneumatics part')} (Brain, motors, sensors…). On VEX's page they're separate downloads; drop them here too.`);
+        if (missing.length > elec) note(`Still missing ${nParts(missing.length - elec, 'other part')}: ${missing.filter((p) => p.cat !== 'Electronics' && p.cat !== 'Pneumatics').slice(0, 5).map((p) => p.name).join(', ')}${missing.length - elec > 5 ? '…' : ''}`);
       }
       if (!store.keeps) note("This browser won't keep the parts after you close the page. The Mac app keeps them.");
       haveEl.textContent = have();

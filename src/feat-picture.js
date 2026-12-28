@@ -113,7 +113,6 @@ function applyScene(o, st, box) {
   }
   if (o.style === 'section') {
     vp.settings.reflections = false; // a mirrored floor would show the uncut model
-    vp.settings.ao = false; // the AO pre-pass ignores clip planes and would leave a ghost of the cut-away half
     for (const m of vp.meshes.values()) for (const mat of [].concat(m.material)) if (!st.sides.has(mat)) { st.sides.set(mat, mat.side); mat.side = THREE.DoubleSide; }
   }
 }

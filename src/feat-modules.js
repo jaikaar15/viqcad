@@ -2,7 +2,7 @@
 // from real catalogue parts, import from .iqcad files, and placing a whole module at once (it lands in its own folder).
 import * as THREE from 'three';
 import { features } from './features.js';
-import { doc, emit, onChange } from './doc.js';
+import { doc, bandsOn, emit, onChange } from './doc.js';
 import { loadDef, getDefSync } from './library.js';
 import { app, onApp, selectedParts, startPlacement } from './interact.js';
 import { el, uid, pickFile, PITCH, HALF } from './util.js';
@@ -28,10 +28,11 @@ async function makeModule(name, parts) {
   const score = (p) => { const d = getDefSync(p.type); const s = d.box.getSize(new THREE.Vector3()); const male = d.conn.length && d.conn.every((c) => isMale(c.t)); return s.x * s.y * s.z * baseWeight(p.type) * (male ? 0.01 : 1); };
   const base = known.slice().sort((a, b) => score(b) - score(a))[0];
   const Binv = new THREE.Matrix4().fromArray(base.m).invert();
-  const rel = [base, ...known.filter((p) => p !== base)].map((p) => ({ type: p.type, color: p.color ?? null, m: Binv.clone().multiply(new THREE.Matrix4().fromArray(p.m)).toArray().map(r4) }));
+  const rel = [base, ...known.filter((p) => p !== base)].map((p) => ({ was: p.uid, type: p.type, color: p.color ?? null, m: Binv.clone().multiply(new THREE.Matrix4().fromArray(p.m)).toArray().map(r4) }));
   // the base part's orientation, so the module is picked up the way it was built (base relative matrices hold the rest)
   const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().extractRotation(new THREE.Matrix4().fromArray(base.m))).toArray().map(r4);
-  const mod = { id: uid('m'), name: name || 'Module', time: Date.now(), count: rel.length, thumb: null, q, parts: rel };
+  const bands = parts.every((p) => doc.parts.get(p.uid) === p) ? bandsOn(known.map((p) => p.uid)) : [];
+  const mod = { id: uid('m'), name: name || 'Module', time: Date.now(), count: rel.length, thumb: null, q, parts: rel, bands };
   mod.thumb = await renderParts(uprightParts(mod), { w: 200, h: 150, type: 'image/jpeg', quality: 0.84, bg: '#1a1c21' }).catch(() => null);
   return mod;
 }
@@ -46,7 +47,7 @@ async function saveModule(name) {
   if (!parts.length) { toast('Select the parts (or a module in the Model tab) to save first'); return null; }
   const folders = new Set(parts.map((p) => p.folder ?? null));
   const guess = name || (folders.size === 1 && [...folders][0] && doc.folders.get([...folders][0])?.name) || 'My module';
-  const n = await promptText('Save as module', guess, `${parts.length} part${parts.length === 1 ? '' : 's'} — saved modules appear in Insert ▸ Module library`);
+  const n = await promptText('Save as module', guess, `${parts.length} part${parts.length === 1 ? '' : 's'} — saved modules appear in Build › Module library`);
   if (!n) return null;
   try {
     const mod = await makeModule(n.trim() || guess, parts);
@@ -142,8 +143,8 @@ let pending = null; // {items, fid, name}
 function placeModule(mod) {
   if (!mod || !mod.parts.length) return;
   const fid = uid('f');
-  const items = mod.parts.map((p) => ({ type: p.type, color: p.color ?? null, rel: new THREE.Matrix4().fromArray(p.m), folder: fid }));
-  const pr = startPlacement(items, { label: 'Add module ' + mod.name, q: new THREE.Quaternion().fromArray(mod.q || [0, 0, 0, 1]) });
+  const items = mod.parts.map((p) => ({ type: p.type, color: p.color ?? null, rel: new THREE.Matrix4().fromArray(p.m), folder: fid, was: p.was }));
+  const pr = startPlacement(items, { label: 'Add module ' + mod.name, bands: mod.bands, q: new THREE.Quaternion().fromArray(mod.q || [0, 0, 0, 1]) });
   pending = { items, fid, name: mod.name };
   toast(`Picked up “${mod.name}” (${mod.count} parts) — click to place it`, 'info', 2200);
   return pr;

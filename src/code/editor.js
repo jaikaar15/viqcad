@@ -8,13 +8,15 @@ const BUILTIN = ['print', 'range', 'len', 'abs', 'min', 'max', 'sum', 'round', '
 const MODS = { math: ['pi', 'sqrt', 'sin', 'cos', 'tan', 'atan2', 'radians', 'degrees', 'floor', 'ceil', 'hypot'], random: ['randint', 'random', 'choice', 'uniform'], Color: GROUPS.color.map((c) => c.slice(6)), SoundType: GROUPS.sound.map((c) => c.slice(10)), FontType: GROUPS.font.map((c) => c.slice(9)) };
 const CONST = new Set(Object.values(GROUPS).flat().map((c) => c.split('.')[0])); const PLAIN = Object.values(GROUPS).flat().filter((c) => !c.includes('.'));
 const esc = (s) => s.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-const RE = /("""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|[fFrRbB]{0,2}"(?:\\.|[^"\\\n])*(?:"|$)|[fFrRbB]{0,2}'(?:\\.|[^'\\\n])*(?:'|$))|(#[^\n]*)|(\b\d[\w.]*)|([A-Za-z_]\w*)|([^\sA-Za-z_0-9#"']+|\s+|.)/gm;
+/** A line without its comment, and with "" for every text in it: what's in a text or a comment isn't code. */
+const bare = (line) => line.replace(/("(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$))|#.*$/g, (_, s) => (s ? '""' : ''));
+const RE = /([fFrRbBuU]{0,2}"""[\s\S]*?(?:"""|(?![\s\S]))|[fFrRbBuU]{0,2}'''[\s\S]*?(?:'''|(?![\s\S]))|[fFrRbB]{0,2}"(?:\\.|[^"\\\n])*(?:"|$)|[fFrRbB]{0,2}'(?:\\.|[^'\\\n])*(?:'|$))|(#[^\n]*)|(\b\d[\w.]*)|([A-Za-z_]\w*)|([^\sA-Za-z_0-9#"']+|\s+|.)/gm;
 export function highlight(src, ctx) {
   let out = '', prev = ''; const s = (c, t) => `<i class="${c}">${esc(t)}</i>`; let after = '';
   for (const m of src.matchAll(RE)) {
     const [t, str, com, num, name] = m; if (str) out += s('s', t); else if (com) out += s('c', t); else if (num) out += s('n', t);
     else if (name) { const call = /^\s*\(/.test(src.slice(m.index + t.length, m.index + t.length + 8)); out += KW.test(t) ? s('k', t) : /^(True|False|None)$/.test(t) ? s('n', t) : prev === '.' ? s(call ? 'f' : 'a', t) : after === 'def' ? s('d', t) : CONST.has(t) ? s('o', t) : ctx?.sym.has(t) ? s('v', t) : call ? s('f', t) : esc(t); after = t; } else out += esc(t);
-    if (t.trim()) prev = t.trim().slice(-1); }
+    if (t.trim() && !com) prev = str || num ? '' : t.trim().slice(-1); }
   return out;
 }
 
@@ -53,7 +55,7 @@ export class Editor {
 
   // ---- suggestions ----
   complete(force = false) {
-    const c = this.caret(); if (/#/.test(c.before.replace(/"[^"]*"|'[^']*'/g, '')) || ((c.before.match(/"/g) || []).length % 2) || this.ta.selectionStart !== this.ta.selectionEnd) return this.close(); const m = /((?:[A-Za-z_]\w*\.)*)([A-Za-z_]\w*)?$/.exec(c.before); if (!m) return this.close(); const base = m[1].slice(0, -1), word = m[2] || ''; if (!base && !word && !force) return this.close(); if (/\d$/.test(c.before.slice(0, c.before.length - m[0].length))) return this.close();
+    const c = this.caret(); if (/[#"']/.test(c.before.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g, '')) || this.ta.selectionStart !== this.ta.selectionEnd) return this.close(); const m = /((?:[A-Za-z_]\w*\.)*)([A-Za-z_]\w*)?$/.exec(c.before); if (!m) return this.close(); const base = m[1].slice(0, -1), word = m[2] || ''; if (!base && !word && !force) return this.close(); if (/\d$/.test(c.before.slice(0, c.before.length - m[0].length))) return this.close();
     const ctx = this.api.ctx(); let list = []; const put = (n, k, d, ins) => list.push({ n, k, d, ins: ins ?? n });
     if (base) { const k = this.kind(base); if (k) { for (const [n, s] of Object.entries(API[k] || {})) put(n, 'f', s.doc, n + (s.sig ? '(' : '()')); for (const [n, q] of Object.entries(CHILDREN[k] || {})) put(n, 'a', q === 'Axis' ? 'Controller stick' : q); } else if (MODS[base] && !ctx.vars.has(base)) for (const n of MODS[base]) put(n, 'a', base); else return this.close(); }
     else { if (/\b(def|for|import)\s+\w*$/.test(c.before)) return this.close(); for (const [n, k] of ctx.sym) put(n, 'v', k); for (const n of ctx.vars) put(n, 'v', 'variable'); for (const [n, d] of ctx.funcs) put(n, 'f', 'your function', n + (d.params.length ? '(' : '()')); for (const [n, s] of Object.entries(FUNCS)) put(n, 'f', s.doc, n + (s.sig ? '(' : '()')); for (const n of PLAIN) put(n, 'o', 'constant'); for (const n of ['Color', 'SoundType', 'random', 'math']) put(n, 'o', ''); for (const n of BUILTIN) put(n, 'f', '', n + '('); for (const n of ['while True:', 'while', 'for', 'if', 'elif', 'else:', 'def', 'return', 'break', 'continue', 'global', 'and', 'or', 'not', 'True', 'False', 'None', 'in', 'pass', 'import']) put(n, 'k', '', /:$|True|False|None|break|continue|pass/.test(n) ? n : n + ' '); }
@@ -68,10 +70,10 @@ export class Editor {
     const ta = this.ta, v = ta.value, a = ta.selectionStart, b = ta.selectionEnd; const mod = e.metaKey || e.ctrlKey; const done = () => { e.preventDefault(); e.stopPropagation(); };
     if (this.items.length) { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { this.at = (this.at + (e.key === 'ArrowDown' ? 1 : this.items.length - 1)) % this.items.length; this.drawPop(); return done(); } if (e.key === 'Tab' || (e.key === 'Enter' && (this.word || this.moved))) { this.accept(); return done(); } if (e.key === 'Escape') { this.close(); return done(); } }
     if (mod && !e.altKey && e.key.toLowerCase() === 'z') { e.shiftKey ? this.api.redo() : this.api.undo(); return done(); } if (e.ctrlKey && e.key === ' ') { this.complete(true); return done(); } if (e.key === 'Escape') { ta.blur(); return done(); }
-    const ls = v.lastIndexOf('\n', a - 1) + 1; const block = (f) => { const le = v.indexOf('\n', b > a && v[b - 1] === '\n' ? b - 1 : b); const end = le < 0 ? v.length : le; const old = v.slice(ls, end); const nw = old.split('\n').map(f).join('\n'); const d0 = nw.split('\n')[0].length - old.split('\n')[0].length; this.replace(ls, end, nw, a === b ? [Math.max(ls, a + d0), Math.max(ls, a + d0)] : [ls, ls + nw.length]); };
+    const ls = a ? v.lastIndexOf('\n', a - 1) + 1 : 0; const block = (f) => { const le = v.indexOf('\n', b > a && v[b - 1] === '\n' ? b - 1 : b); const end = le < 0 ? v.length : le; const old = v.slice(ls, end); const nw = old.split('\n').map(f).join('\n'); const d0 = nw.split('\n')[0].length - old.split('\n')[0].length; this.replace(ls, end, nw, a === b ? [Math.max(ls, a + d0), Math.max(ls, a + d0)] : [ls, ls + nw.length]); };
     if (e.key === 'Tab') { if (e.shiftKey) block((l) => l.replace(/^ {1,4}|^\t/, '')); else if (a !== b && v.slice(a, b).includes('\n')) block((l) => (l ? '    ' + l : l)); else this.replace(a, b, ' '.repeat(4 - ((a - ls) % 4))); return done(); }
     if (mod && e.key === '/') { const sel = v.slice(ls, b).split('\n').filter((l) => l.trim()); const un = sel.length && sel.every((l) => /^\s*#/.test(l)); block((l) => (un ? l.replace(/^(\s*)# ?/, '$1') : l.trim() ? l.replace(/^(\s*)/, '$1# ') : l)); return done(); }
-    if (e.key === 'Enter' && !mod) { const line = v.slice(ls, a); let ind = /^\s*/.exec(line)[0]; const code = line.replace(/#.*$/, '').trimEnd(); if (code.endsWith(':')) ind += '    '; else if (/^\s*(return|break|continue|pass)\b/.test(code)) ind = ind.slice(4); this.replace(a, b, '\n' + ind); const y = this.caret().line * 20 + 8; if (y > ta.scrollTop + ta.clientHeight - 16) ta.scrollTop = y - ta.clientHeight + 30; return done(); }
+    if (e.key === 'Enter' && !mod) { const line = v.slice(ls, a); let ind = /^\s*/.exec(line)[0]; const code = bare(line).trimEnd(); if (code.endsWith(':')) ind += '    '; else if (/^\s*(return|break|continue|pass)\b/.test(code)) ind = ind.slice(4); this.replace(a, b, '\n' + ind); const y = this.caret().line * 20 + 8; if (y > ta.scrollTop + ta.clientHeight - 16) ta.scrollTop = y - ta.clientHeight + 30; return done(); }
     if (e.key === 'Backspace' && a === b && !mod && !e.altKey && a > ls && !v.slice(ls, a).trim()) { this.replace(a - (((a - ls - 1) % 4) + 1), a, ''); return done(); }
   }
 }
