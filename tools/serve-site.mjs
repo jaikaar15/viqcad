@@ -19,8 +19,10 @@ export function d1(file = ':memory:') {
   return { prepare: (sql) => stmt(sql), batch: async (list) => { const out = []; for (const s of list) out.push(await s.run()); return out; } };
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const env = { DB: d1(arg('db', ':memory:')), ADMIN_KEY: key }, headers = {};
-  let on = false; for (const l of fs.readFileSync(path.join(dir, '_headers'), 'utf8').split('\n')) { if (/^\S/.test(l)) on = l.trim() === '/*'; else if (on && l.includes(':')) { const i = l.indexOf(':'); headers[l.slice(0, i).trim()] = l.slice(i + 1).trim(); } }
+  const env = { DB: d1(arg('db', ':memory:')), ADMIN_KEY: key };
+  // every rule whose address fits adds its headers; "! Name" takes one away first
+  const rules = []; for (const l of fs.readFileSync(path.join(dir, '_headers'), 'utf8').split('\n')) { if (/^\S/.test(l)) rules.push({ at: l.trim(), off: [], set: [] }); else if (/^\s+!/.test(l)) rules.at(-1).off.push(l.replace('!', '').trim()); else if (l.includes(':')) { const i = l.indexOf(':'); rules.at(-1).set.push([l.slice(0, i).trim(), l.slice(i + 1).trim()]); } }
+  const headersFor = (p) => { const h = {}; for (const r of rules) if (r.at.endsWith('*') ? p.startsWith(r.at.slice(0, -1)) : p === r.at) { for (const n of r.off) delete h[n]; for (const [n, v] of r.set) h[n] = h[n] ? h[n] + ', ' + v : v; } return h; };
   http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://127.0.0.1:${port}`); let p = decodeURIComponent(url.pathname);
     if (p.startsWith('/api/') && !process.argv.includes('--no-library')) {
@@ -31,6 +33,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (/\.html$/.test(p) && p !== '/404.html') { res.writeHead(307, { location: p.replace(/(index)?\.html$/, '') + url.search || '/' }); return res.end(); }
     if (p === '/') p = '/index.html'; else if (!path.extname(p)) p += '.html';
     const f = path.join(dir, p), ok = f.startsWith(dir + path.sep) && fs.existsSync(f) && fs.statSync(f).isFile(), file = ok ? f : path.join(dir, '404.html');
-    res.writeHead(ok ? 200 : 404, { ...headers, 'content-type': types[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' }); fs.createReadStream(file).pipe(res);
+    res.writeHead(ok ? 200 : 404, { ...headersFor(url.pathname), 'content-type': types[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' }); fs.createReadStream(file).pipe(res);
   }).listen(port, '127.0.0.1', () => console.log(`the website is on http://127.0.0.1:${port} from ${path.relative(root, dir)}`));
 }

@@ -78,11 +78,18 @@ fs.writeFileSync(O('404.html'), `<!DOCTYPE html>
 fs.writeFileSync(O('robots.txt'), 'User-agent: *\nDisallow: /review\nDisallow: /api/\nAllow: /\n');
 // 'unsafe-eval' is for the STEP reader (Emscripten makes small functions with the Function constructor); every script
 // still has to come from this site
+// Cloudflare adds its visitor counter (Web Analytics, no cookies) to every page; the review page, where the library's key
+// is typed, runs no script from anywhere else
+const rules = (counter = '') => `default-src 'self'; script-src 'self'${counter} 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`;
 fs.writeFileSync(O('_headers'), `/*
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'
+  Content-Security-Policy: ${rules(' https://static.cloudflareinsights.com')}
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+/review
+  ! Content-Security-Policy
+  Content-Security-Policy: ${rules()}
 `);
 
 // ---- check what is about to go public
